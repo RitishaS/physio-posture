@@ -1,0 +1,164 @@
+import type { PoseLandmarker, PoseLandmarkerResult } from '@mediapipe/tasks-vision'
+import { createInferencePerformance } from './inferencePerformance'
+import type { InferencePerformance } from './inferencePerformance'
+
+type Detector = Pick<PoseLandmarker, 'detectForVideo'>
+
+export interface PoseDiagnostics {
+  status: 'idle' | 'waiting' | 'detecting' | 'no-person' | 'failed'
+  personDetected: boolean
+  landmarkCount: number
+  fps: number
+  inference?: InferencePerformance
+}
+
+export const idlePoseDiagnostics: PoseDiagnostics = {
+  status: 'idle',
+  personDetected: false,
+  landmarkCount: 0,
+  fps: 0,
+}
+
+const lastTimestampByModel = new WeakMap<Detector, number>()
+const diagnosticIntervalMs = 500
+
+export interface DetectedPose {
+  landmarks: PoseLandmarkerResult['landmarks'][number]
+  worldLandmarks: PoseLandmarkerResult['worldLandmarks'][number] | undefined
+}
+
+interface DetectionSource {
+  video: HTMLVideoElement
+  getLandmarker: () => Detector | undefined
+  isCameraActive: () => boolean
+  onDiagnostics: (diagnostics: PoseDiagnostics) => void
+  onLandmarks?: (landmarks: PoseLandmarkerResult['landmarks'][number] | undefined) => void
+  onPose?: (pose: DetectedPose | undefined) => void
+}
+
+export function createPoseDetection() {
+  let cancelLoop: (() => void) | undefined
+  let latestPose: DetectedPose | undefined
+
+  function stop() {
+    const cancel = cancelLoop
+    cancelLoop = undefined
+    latestPose = undefined
+    cancel?.()
+  }
+
+  function start({ video, getLandmarker, isCameraActive, onDiagnostics, onLandmarks, onPose }: DetectionSource) {
+    if (cancelLoop || !getLandmarker() || !isCameraActive()) return
+
+    let cancelFrame: (() => void) | undefined
+    let previousFrame: number | string | undefined
+    let diagnosticsStatus: PoseDiagnostics['status'] = 'waiting'
+    let lastPublishedAt = performance.now()
+    let fpsWindowStart: number | undefined
+    let completedCalls = 0
+    let fps = 0
+    const inference = createInferencePerformance()
+
+    const cancelThisLoop = () => {
+      cancelFrame?.()
+      inference.reset()
+      publishPose()
+    }
+    cancelLoop = cancelThisLoop
+
+    function publishPose(pose?: DetectedPose) {
+      onLandmarks?.(pose?.landmarks)
+      onPose?.(pose)
+    }
+
+    function scheduleFrame() {
+      if (cancelLoop !== cancelThisLoop) return
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        const id = video.requestVideoFrameCallback((_, metadata) => processFrame(metadata.presentedFrames))
+        cancelFrame = () => video.cancelVideoFrameCallback(id)
+      } else {
+        const id = requestAnimationFrame(() => {
+          const quality = video.getVideoPlaybackQuality?.()
+          const presented = quality && quality.totalVideoFrames - quality.droppedVideoFrames
+          processFrame(presented || `time:${video.currentTime}`)
+        })
+        cancelFrame = () => cancelAnimationFrame(id)
+      }
+    }
+
+    function processFrame(frame: number | string) {
+      if (cancelLoop !== cancelThisLoop) return
+      cancelFrame = undefined
+      const model = getLandmarker()
+      if (!model || !isCameraActive()) {
+        stop()
+        onDiagnostics(idlePoseDiagnostics)
+        return
+      }
+
+      // HAVE_CURRENT_DATA is the minimum needed to read the current frame.
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        if (latestPose) publishPose()
+        latestPose = undefined
+        if (diagnosticsStatus !== 'waiting') {
+          diagnosticsStatus = 'waiting'
+          fps = 0
+          completedCalls = 0
+          fpsWindowStart = undefined
+          inference.reset()
+          onDiagnostics({ ...idlePoseDiagnostics, status: 'waiting' })
+        }
+      } else if (frame !== previousFrame) {
+        previousFrame = frame
+        const timestamp = Math.max(Math.floor(performance.now()), (lastTimestampByModel.get(model) ?? -1) + 1)
+        lastTimestampByModel.set(model, timestamp)
+
+        let result: PoseLandmarkerResult
+        const startedAt = performance.now()
+        let completedAt: number
+        try {
+          result = model.detectForVideo(video, timestamp)
+          completedAt = performance.now()
+        } catch {
+          stop()
+          onDiagnostics({ ...idlePoseDiagnostics, status: 'failed' })
+          return
+        }
+        inference.recordCompleted(completedAt - startedAt)
+
+        const landmarks = result.landmarks[0]
+        latestPose = landmarks?.length ? { landmarks, worldLandmarks: result.worldLandmarks?.[0] } : undefined
+
+        completedCalls += 1
+        fpsWindowStart ??= startedAt
+        const elapsed = completedAt - fpsWindowStart
+        if (elapsed >= diagnosticIntervalMs) {
+          fps = completedCalls * 1000 / elapsed
+          fpsWindowStart = completedAt
+          completedCalls = 0
+        }
+
+        const status = latestPose ? 'detecting' : 'no-person'
+        if (status !== diagnosticsStatus || completedAt - lastPublishedAt >= diagnosticIntervalMs) {
+          diagnosticsStatus = status
+          lastPublishedAt = completedAt
+          onDiagnostics({
+            status,
+            personDetected: Boolean(latestPose),
+            landmarkCount: latestPose?.landmarks.length ?? 0,
+            fps,
+            inference: inference.summarize(),
+          })
+        }
+        publishPose(latestPose)
+      }
+
+      scheduleFrame()
+    }
+
+    onDiagnostics({ ...idlePoseDiagnostics, status: 'waiting' })
+    scheduleFrame()
+  }
+
+  return { start, stop, getLatestPose: () => latestPose }
+}
