@@ -53,7 +53,129 @@ function landmark(x: number, y: number, visibility = 1): NormalizedLandmark {
   return { x, y, z: 0, visibility }
 }
 
+function headAndShoulders(visibility = 1): (NormalizedLandmark | undefined)[] {
+  const points = Array<NormalizedLandmark | undefined>(33).fill(undefined)
+  points[7] = landmark(0.125, 0.125, visibility)
+  points[8] = landmark(0.625, 0.375, visibility)
+  points[11] = landmark(0.25, 0.5, visibility)
+  points[12] = landmark(0.875, 0.75, visibility)
+  return points
+}
+
 describe('Skeleton renderer', () => {
+  it('projects the asymmetric midpoints, preserving the official shoulder stroke and all original dots', () => {
+    const s = setup()
+    const renderer = s.create()
+    const points = Object.freeze(headAndShoulders().map((point) => point && Object.freeze(point)))
+    renderer.render(points)
+
+    expect(s.context.rect).toHaveBeenCalledWith(40, 0, 240, 180)
+    expect(s.context.clip).toHaveBeenCalledOnce()
+    expect(s.context.lineTo.mock.calls).toEqual([[250, 135], [175, 112.5]])
+    expect(s.context.moveTo.mock.calls.slice(0, 2)).toEqual([[100, 90], [130, 45]])
+    expect(s.context.stroke).toHaveBeenCalledOnce()
+    expect(s.context.arc.mock.calls.map(([x, y]) => [x, y])).toEqual([
+      [70, 22.5], [190, 67.5], [100, 90], [250, 135],
+    ])
+    expect(points).toEqual(headAndShoulders())
+    expect(s.canvas.hidden).toBe(false)
+    renderer.dispose()
+  })
+
+  it('mirrors the custom segment and redraws it at the same CSS coordinates after a pixel ratio change', () => {
+    const s = setup()
+    const renderer = s.create({ mirrored: true })
+    renderer.render(headAndShoulders())
+    s.browser.devicePixelRatio = 2
+    s.queries[0].dispatchEvent(new Event('change'))
+    expect([s.canvas.width, s.canvas.height]).toEqual([640, 360])
+    expect(s.context.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, 0, 0)
+    expect(s.context.moveTo.mock.calls.filter(([x, y]) => x === 190 && y === 45)).toHaveLength(2)
+    expect(s.context.lineTo.mock.calls.filter(([x, y]) => x === 145 && y === 112.5)).toHaveLength(2)
+    renderer.dispose()
+  })
+
+  it.each([7, 8, 11, 12])('omits the custom segment when landmark %i is missing', (index) => {
+    const s = setup()
+    const renderer = s.create()
+    const points = headAndShoulders()
+    points[index] = undefined
+    renderer.render(points)
+    expect(s.context.lineTo).not.toHaveBeenCalledWith(175, 112.5)
+    renderer.dispose()
+  })
+
+  it.each([
+    ['non-finite x', { x: NaN }],
+    ['non-finite y', { y: Infinity }],
+    ['x below the image bounds', { x: -0.01 }],
+    ['y above the image bounds', { y: 1.01 }],
+    ['missing visibility', { visibility: undefined }],
+    ['non-finite visibility', { visibility: NaN }],
+    ['negative visibility', { visibility: -0.01 }],
+    ['visibility above one', { visibility: 1.01 }],
+    ['visibility below the threshold', { visibility: 0.49 }],
+  ])('omits the custom segment for %s while keeping the official shoulder stroke', (_, invalid) => {
+    const s = setup()
+    const renderer = s.create()
+    const points = headAndShoulders()
+    // Exercise malformed runtime input despite the SDK's required fields.
+    points[7] = { ...landmark(0.125, 0.125), ...invalid } as NormalizedLandmark
+    renderer.render(points)
+    expect(s.context.lineTo.mock.calls).toEqual([[250, 135]])
+    renderer.dispose()
+  })
+
+  it('accepts visibility exactly at the configured threshold', () => {
+    const s = setup()
+    const renderer = s.create({ visibilityThreshold: 0.75 })
+    renderer.render(headAndShoulders(0.75))
+    expect(s.context.lineTo).toHaveBeenLastCalledWith(175, 112.5)
+    s.context.lineTo.mockClear()
+    const belowThreshold = headAndShoulders()
+    belowThreshold[7] = landmark(0.125, 0.125, 0.74)
+    renderer.render(belowThreshold)
+    expect(s.context.lineTo.mock.calls).toEqual([[250, 135]])
+    renderer.dispose()
+  })
+
+  it('omits the custom segment when the derived centers coincide', () => {
+    const s = setup()
+    const renderer = s.create()
+    const points = headAndShoulders()
+    points[11] = landmark(0.25, 0.25)
+    points[12] = landmark(0.5, 0.25)
+    renderer.render(points)
+    expect(s.context.lineTo.mock.calls).toEqual([[160, 45]])
+    renderer.dispose()
+  })
+
+  it('clears the custom line on an invalid frame and clears the overlay on an empty pose', () => {
+    const s = setup()
+    const renderer = s.create()
+    renderer.render(headAndShoulders())
+    expect(s.context.lineTo).toHaveBeenLastCalledWith(175, 112.5)
+    s.context.lineTo.mockClear()
+    s.context.clearRect.mockClear()
+
+    const invalid = headAndShoulders()
+    invalid[8] = undefined
+    renderer.render(invalid)
+    s.resize()
+    expect(s.context.clearRect).toHaveBeenCalledTimes(2)
+    expect(s.context.lineTo.mock.calls).toEqual([[250, 135], [250, 135]])
+
+    s.context.lineTo.mockClear()
+    s.context.arc.mockClear()
+    s.context.clearRect.mockClear()
+    renderer.render([])
+    s.resize()
+    expect(s.context.clearRect).toHaveBeenCalledTimes(2)
+    expect(s.context.lineTo).not.toHaveBeenCalled()
+    expect(s.context.arc).not.toHaveBeenCalled()
+    renderer.dispose()
+  })
+
   it('uses official connections and maps normalized points into the centered video rectangle', () => {
     const s = setup()
     const renderer = s.create()
@@ -205,7 +327,8 @@ describe('Skeleton renderer', () => {
       },
       cancelVideoFrameCallback: vi.fn(),
     })
-    const result: PoseLandmarkerResult = { landmarks: [[landmark(0.5, 0.5)]], worldLandmarks: [], close: vi.fn() }
+    const points = headAndShoulders().map((point) => point ?? landmark(0.5, 0.5, 0))
+    const result: PoseLandmarkerResult = { landmarks: [points], worldLandmarks: [], close: vi.fn() }
     const model = { detectForVideo: vi.fn(() => result) }
     detection.start({
       video: video as unknown as HTMLVideoElement,
@@ -216,12 +339,15 @@ describe('Skeleton renderer', () => {
     })
     frame(0, { presentedFrames: 1 } as VideoFrameCallbackMetadata)
     expect(model.detectForVideo).toHaveBeenCalledOnce()
-    expect(s.context.arc).toHaveBeenCalledOnce()
+    expect(s.context.arc).toHaveBeenCalledTimes(4)
+    expect(s.context.lineTo).toHaveBeenLastCalledWith(175, 112.5)
+    s.context.lineTo.mockClear()
     detection.stop()
     frame(0, { presentedFrames: 2 } as VideoFrameCallbackMetadata)
     s.resize()
     expect(model.detectForVideo).toHaveBeenCalledOnce()
-    expect(s.context.arc).toHaveBeenCalledOnce()
+    expect(s.context.arc).toHaveBeenCalledTimes(4)
+    expect(s.context.lineTo).not.toHaveBeenCalled()
     expect(s.context.clearRect).toHaveBeenLastCalledWith(0, 0, 320, 180)
     renderer.dispose()
   })

@@ -85,7 +85,7 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<ReturnType<typeof createSkeletonRenderer> | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
+  const cameraRef = useRef<{ stream: MediaStream; release: () => void } | null>(null)
   const requestRef = useRef<{ canceled: boolean } | null>(null)
   const [status, setStatus] = useState<keyof typeof cameraStatus>('off')
   const [error, setError] = useState('')
@@ -139,23 +139,18 @@ function App() {
 
   useEffect(() => {
     const video = videoRef.current
-    const stream = streamRef.current
+    const camera = cameraRef.current
     const lease = modelLeaseRef.current
-    if (status !== 'live' || model.status !== 'Model ready' || !video || !stream || !lease) return
+    if (status !== 'live' || model.status !== 'Model ready' || !video || !camera || !lease) return
 
+    const { stream } = camera
     const tracks = stream.getVideoTracks()
     const isCameraActive = () => (
-      streamRef.current === stream && video.srcObject === stream &&
+      cameraRef.current === camera && video.srcObject === stream &&
       tracks.some((track) => track.readyState === 'live')
     )
-    const handleTrackEnded = () => {
-      if (isCameraActive()) return
-      poseDetection.stop()
-      setDiagnostics(idlePoseDiagnostics)
-    }
     const handleVideoEmptied = () => measurementStream.clear()
 
-    tracks.forEach((track) => track.addEventListener('ended', handleTrackEnded))
     video.addEventListener('emptied', handleVideoEmptied)
     poseDetection.start({
       video,
@@ -169,30 +164,22 @@ function App() {
     return () => {
       poseDetection.stop()
       video.removeEventListener('emptied', handleVideoEmptied)
-      tracks.forEach((track) => track.removeEventListener('ended', handleTrackEnded))
     }
   }, [status, model.status, modelSelection, poseDetection, measurementStream])
 
   useEffect(() => {
-    const video = videoRef.current
-
     return () => {
       // A permission prompt can outlive the page. Invalidate its request so
       // any stream it returns is immediately released.
       requestRef.current = null
 
-      if (streamRef.current) {
-        stopTracks(streamRef.current)
-        streamRef.current = null
-      }
-
-      if (video) video.srcObject = null
+      cameraRef.current?.release()
     }
   }, [])
 
   async function startCamera() {
     const video = videoRef.current
-    if (!video || requestRef.current || streamRef.current) return
+    if (!video || requestRef.current || cameraRef.current) return
 
     setError('')
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -220,9 +207,32 @@ function App() {
         return
       }
 
+      const tracks = stream.getVideoTracks()
+      const camera = {
+        stream,
+        release() {
+          if (cameraRef.current !== camera) return
+          cameraRef.current = null
+          tracks.forEach((track) => track.removeEventListener('ended', handleTrackEnded))
+          stopTracks(stream)
+          if (video.srcObject === stream) video.srcObject = null
+        },
+      }
+      function handleTrackEnded() {
+        if (cameraRef.current !== camera || tracks.some((track) => track.readyState === 'live')) return
+        poseDetection.stop()
+        measurementStream.clear()
+        setDiagnostics(idlePoseDiagnostics)
+        camera.release()
+        setStatus('off')
+        setError('The camera disconnected. Reconnect it and select Start Camera to try again.')
+      }
+
+      cameraRef.current = camera
+      tracks.forEach((track) => track.addEventListener('ended', handleTrackEnded))
       video.srcObject = stream
-      streamRef.current = stream
       setStatus('live')
+      handleTrackEnded()
     } catch (cameraError) {
       if (requestRef.current !== request || request.canceled) return
 
@@ -248,12 +258,7 @@ function App() {
       return
     }
 
-    if (streamRef.current) {
-      stopTracks(streamRef.current)
-      streamRef.current = null
-    }
-
-    if (videoRef.current) videoRef.current.srcObject = null
+    cameraRef.current?.release()
     setStatus('off')
   }
 

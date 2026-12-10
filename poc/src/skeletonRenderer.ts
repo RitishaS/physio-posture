@@ -2,11 +2,32 @@ import { PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision'
 
 type Landmarks = readonly (Readonly<NormalizedLandmark> | undefined)[]
+type ImagePoint = Pick<NormalizedLandmark, 'x' | 'y'>
 
 interface SkeletonOptions {
   // Provisional drawing filter only. This value has no clinical validation.
   visibilityThreshold?: number
   mirrored?: boolean
+}
+
+function getHeadToShoulderSegment(landmarks: Landmarks, visibilityThreshold: number) {
+  const required = [landmarks[7], landmarks[8], landmarks[11], landmarks[12]]
+  const isUnitValue = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1
+  if (!required.every((point): point is Readonly<NormalizedLandmark> =>
+    !!point &&
+    isUnitValue(point.x) && isUnitValue(point.y) &&
+    isUnitValue(point.visibility) && point.visibility >= visibilityThreshold
+  )) return undefined
+
+  const [leftEar, rightEar, leftShoulder, rightShoulder] = required
+  const midpoint = (a: ImagePoint, b: ImagePoint): ImagePoint => ({
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+  })
+  const head = midpoint(leftEar, rightEar)
+  const shoulders = midpoint(leftShoulder, rightShoulder)
+  if (head.x === shoulders.x && head.y === shoulders.y) return undefined
+  return { head, shoulders }
 }
 
 function containedVideoRect(width: number, height: number, videoWidth: number, videoHeight: number) {
@@ -57,16 +78,18 @@ export function createSkeletonRenderer(
       const rect = containedVideoRect(width, height, video.videoWidth, video.videoHeight)
       if (!landmarks?.length || !rect || !pixelWidth || !pixelHeight) return
 
+      const project = ({ x, y }: ImagePoint): ImagePoint => ({
+        x: rect.x + (mirrored ? 1 - x : x) * rect.width,
+        y: rect.y + y * rect.height,
+      })
       const points = landmarks.map((landmark) => {
         if (!landmark || !Number.isFinite(landmark.x) || !Number.isFinite(landmark.y) ||
           !Number.isFinite(landmark.visibility) || landmark.visibility < visibilityThreshold) {
           return undefined
         }
-        return {
-          x: rect.x + (mirrored ? 1 - landmark.x : landmark.x) * rect.width,
-          y: rect.y + landmark.y * rect.height,
-        }
+        return project(landmark)
       })
+      const headToShoulder = getHeadToShoulderSegment(landmarks, visibilityThreshold)
 
       context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0)
       context.save()
@@ -83,6 +106,12 @@ export function createSkeletonRenderer(
           const from = points[start]
           const to = points[end]
           if (!from || !to) continue
+          context.moveTo(from.x, from.y)
+          context.lineTo(to.x, to.y)
+        }
+        if (headToShoulder) {
+          const from = project(headToShoulder.head)
+          const to = project(headToShoulder.shoulders)
           context.moveTo(from.x, from.y)
           context.lineTo(to.x, to.y)
         }
