@@ -35,6 +35,16 @@ Currently, two official plugins are available:
 - [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
 - [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
 
+## Local trial CSV recording
+
+Use the [Phase 0 live testing protocol](../docs/phase-0-live-testing-protocol.md) to select a test ID and plan the run. After the model is ready and the camera is running, complete the prescribed warm-up and enter the assigned trial and volunteer codes (T or V followed by 3–10 digits). Use a unique trial ID across exports and record it in the trial log. Select the movement and anatomical view codes from the provisional testing vocabulary. Use the trial log for setup and other approved evidence.
+
+Select **Start Recording** explicitly. The recorder freezes the metadata, model, delegate, and measurement method. It writes one timing row for each retained completed inference, including no-pose frames, and six same-frame joint rows for the first completion in each occupied 100 ms interval. The panel counts retained inference frames and all data rows, including the terminal row once stopped.
+
+The recorder ends at 180 seconds or the 30,000-data-row cap, reserving one row for the stop reason. If the next frame group would exceed capacity, the recorder omits the whole group, including its measurements and timing. Mark a shortened run incomplete in the trial log. The deadline timer runs independently of inference. Background tabs can throttle timers, and synchronous work can delay the callback until the browser can run it. The elapsed window is capped at 180 seconds and completions at or beyond the deadline are excluded.
+
+Stop Recording, camera stop or disconnect, configuration changes, and inference failure preserve the completed data for manual **Export CSV**. The download contains scalar measurements, quality, timing, and coded metadata. Keep exports in approved private storage and out of Git. **Clear Trial** discards the in-memory trial so a new one can start. Refresh and page exit discard unexported data. Live camera verification and recorder overhead measurement remain pending.
+
 ## React Compiler
 
 The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).

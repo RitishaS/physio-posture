@@ -70,6 +70,29 @@ function setup() {
 }
 
 describe('Pose detection', () => {
+  it('reports completed no-pose separately from clears, failed calls and stale callbacks', () => {
+    const s = setup()
+    const complete = vi.fn()
+    const onInferenceStart = vi.fn(() => complete)
+    const onInterrupted = vi.fn()
+    const onPose = vi.fn()
+    const source = { ...s.source, onInferenceStart, onInterrupted, onPose }
+    s.detection.start(source)
+    s.detectForVideo.mockReturnValueOnce(poseResult(false))
+    s.frame(1)
+    expect(complete).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(Number), expect.any(Number))
+    const stale = s.takeFrame()
+    s.detection.stop()
+    expect(onPose).toHaveBeenLastCalledWith(undefined)
+    s.detection.start(source)
+    stale(2)
+    expect(onInferenceStart).toHaveBeenCalledOnce()
+    s.detectForVideo.mockImplementationOnce(() => { throw new Error('failed inference') })
+    s.frame(2)
+    expect(complete).toHaveBeenCalledOnce()
+    expect(onInterrupted).toHaveBeenCalledExactlyOnceWith('inference_error')
+  })
+
   it('waits for an active camera, a leased model and usable video data', () => {
     const s = setup()
     s.camera.active = false

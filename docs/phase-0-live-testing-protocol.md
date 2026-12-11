@@ -2,7 +2,7 @@
 
 - **Project** — AI-Based Physiotherapy Posture and Movement Assessment System
 - **Phase** — Phase 0, Proof of Concept
-- **Document status** — Testing protocol prepared. Live execution pending.
+- **Document status** — Step 10P.5 protocol reconciled for recorder implementation. Clinical acceptance criteria, live execution, and Gate 0 approval remain pending.
 
 ## Purpose and scope
 
@@ -46,6 +46,70 @@ Complete one environment record per distinct setup. Copy it when the machine, br
 Use comfortable ranges and a stable position or support where needed. Stop a case if the volunteer reports discomfort or feels unstable. Record skipped cases and reasons.
 
 From `poc/`, run `npm.cmd run dev` for development. For production preview, run `npm.cmd run build` followed by `npm.cmd run preview`. Use the printed origins. Record the intrinsic video dimensions from the preview element's `videoWidth` and `videoHeight` after capture starts, using read-only DevTools inspection. The app requests an ideal 1280 × 720, and the camera may negotiate another resolution.
+
+## Step 10P.5 — Original study crosswalk
+
+The **49 baseline cases/trials remain unchanged**: 6 performance, 14 skeleton and neck, 8 joint-angle, 13 camera lifecycle, and 8 privacy. Repeats, view variants, and supplemental evidence runs use the existing case ID and a unique trial ID. They do not change the baseline count. Enroll **3–5 consenting non-patient volunteers** and plan **at least eight clinician-approved movement cases**. Approval of substitutions, positioning, testing limits, reference methods, and clinical acceptance criteria remains pending.
+
+| Original Phase 0 evidence | Where to collect it and what remains open |
+|---|---|
+| Relaxed standing, front view, apparent shoulder and hip height differences | Use B01 and the standing feasibility procedure below. The POC can show alignment visually. Quantitative height differences need a separately approved measurement and reference, so do not report them from the current POC. |
+| Shoulder abduction and flexion during comfortable elevation | Use B02 and C03/C04 alongside neutral C01/C02. Record separate front and side conditions as approved. Compare equivalent included angles. Original target positions are optional only if comfortable and approved. |
+| Comfortable squat | Use B04 for a distinct squat repeat if approved, with a side view and independent knee-angle reference when equivalent. C07/C08 supported knee bends alone do not establish squat feasibility. Record any substitution explicitly. |
+| Bent-knee single-leg raise and Tree pose | If approved, record separate supported repeats under B04 (bent knee) and B01 (static balance variant). Record view, support, visibility, and any equivalent reference. Neutral standing is not evidence of Tree pose. Defer any unsafe or unapproved pose and seek approval for a substitute. |
+| Ankle up/down tracking and Bridge or lying posture | Use separate B10 feasibility repeats for foot visibility and safely positioned recumbent tracking if approved. Check overlay coverage only. No ankle or clinical recumbent angle is implemented. Record blocked cases and any approved substitutions. |
+| Three-second holds, middle-second readings, jitter and unusable frames | Use the timed hold and analysis procedure below for approved C cases and any paired repeats. Retain unavailability reasons and separately report low visibility where observable. |
+| Full/Lite on the target laptop, foreground and background, GPU/CPU where available | Keep A01–A06 as the matched 30-second trials. Add separate matched 60-second repeats under those IDs for the original timing evidence. Record checkpoints at 10, 30 and 60 seconds. Run background-tab repeats separately and document throttling. Record the actual delegate. If the alternate delegate cannot be exercised using supported controls, mark that comparison Blocked. |
+| Gate 0 evidence and confidentiality | Retain 10D and 10E. Summarize device and webcam, Full/Lite results, movement comparisons and limitations, unavailable observations, and the proposed feasible, experimental, or deferred entries. Keep raw trial files in approved private storage. Any missing or substituted original evidence must be disclosed and reviewed before Gate 0. |
+
+Original sources: [Master Plan Part 1](<original-reference/Prototype and Development Master Plan.pdf>) §1, pp. 1–2, and [Master Plan Part 2](<original-reference/Prototype and Development Master Plan – Part 2 (Sections 3 to 12).pdf>) §§4.3–4.7, pp. 8–14. This reconciliation implements the planning direction in [D09](architecture-decisions.md#d09--phase-0-testing-requirements) and [10P.5](release-oriented-master-plan.md#6-remaining-phase-0-execution-plan). It neither records results nor approves substitutions.
+
+### Basic Standing and Sitting feasibility
+
+Run the B01 baseline standing case and a separately labelled ordinary chair-sitting repeat under B01. Use a stable chair and document seat, foot and arm support, camera view and height, distance, lighting, and which landmarks the chair or body obscures. Check head, shoulder, trunk and visible lower-body alignment visually, whether the neck overlay appears when its inputs are eligible, whether existing geometric outputs are available, and whether the overlay clears and recovers on a fresh pose. Record blocked or inconclusive views. This is visibility and workflow evidence for S01/S02. Do not add clinical angles, posture scores, or a butterfly-style sitting protocol.
+
+## Local CSV recording specification for 10P.6
+
+Use one CSV per explicitly started trial. Keep the test ID separate from the unique trial ID so repeats remain traceable. Freeze the pseudonymous volunteer code, approved movement case, camera view, selected model, actual delegate, and measurement method at start. Keep camera setup, reference instrument, checkpoints, and case notes in the existing trial log, joined by trial ID. Do not record free-text patient identifiers or any raw landmarks, video, or images in the CSV.
+
+### Fixed CSV columns and row semantics
+
+| Column | Value and units |
+|---|---|
+| `record_type` | `frame`, `measurement`, or `trial_end` |
+| `trial_id`, `test_id`, `volunteer_code` | Unique pseudonymous trial code, existing 10A–10E case ID, and pseudonymous volunteer code. Use controlled, spreadsheet-safe identifiers without names or other identifying details |
+| `elapsed_ms`, `frame_id` | Monotonic elapsed milliseconds from Start Recording. For frames, use successful inference completion time and a trial-local increasing frame number. Measurement rows use the same time and frame number. The end row gives the observed duration and has no frame ID |
+| `movement_case`, `camera_view` | Approved coded movement or sequence and anatomical view. Use an explicit `not_applicable` code where no view applies |
+| `model`, `delegate`, `measurement_method` | `full` or `lite`, actual `GPU` or `CPU`, and `image` or `world` |
+| `joint_id`, `angle_deg` | Stable left/right shoulder, elbow, or knee identifier and finite geometric included angle in degrees on measurement rows only. Leave angle blank when unavailable. Numeric zero remains valid |
+| `quality_status`, `unavailable_reason` | Frame rows distinguish `pose` and `no_pose`. Measurement rows use `available` or `unavailable` with a coded reason for unavailable values, including `no_pose`, existing quality/calculation failure codes, or missing world landmarks as applicable |
+| `minimum_landmark_visibility` | Finite minimum source visibility for the joint when known, including known below-filter values. Blank where unavailable and on rows without a joint. Preserve the existing experimental filter and reason; this column adds no clinical threshold |
+| `inference_duration_ms` | Finite, nonnegative duration immediately around the successful `detectForVideo()` call on frame rows only. Leave blank if unusable. No overlay, export, or measurement processing time |
+| `stop_reason` | Coded termination reason on the `trial_end` row only, such as `manual`, `camera_stopped`, `camera_disconnected`, `configuration_changed`, `inference_error`, `duration_limit`, or `row_limit` |
+
+Write a `frame` row for **every distinct successfully processed frame** during the trial, including an inference that returns no pose. Use exactly one inference duration per frame. Frames never processed and failed inference attempts do not count as completed calls. Log failure or capture gaps through the terminal reason or trial notes. Do not invent missing frame rows.
+
+Sample measurements at a **maximum of 10 Hz**, preserving the original recorder cadence. For each 100 ms interval beginning at elapsed time zero, use the first completed inference if one exists. Write six joint rows for that frame, including six unavailable rows on a sampled no-pose frame. Intervals without a completed inference have no measurement rows. Use current-frame geometry and quality even when the UI has throttled or retained a previous display value. Never read the displayed text or duplicate a measurement to fill a gap. Unavailable angle, unknown visibility, and invalid timing fields stay blank. Populate the unavailable reason where it applies.
+
+### Start, stop, bounds, export, and cleanup
+
+1. **Start explicitly.** Require a ready model with a known delegate, a running camera, and valid trial metadata. Apply any warm-up before start. Reset the monotonic clock, frame counter, sampling state, and buffer. Only one trial can record at a time. An existing stopped trial must be discarded explicitly before another starts.
+2. **Stop explicitly or on a boundary.** Stop on user action, camera stop or disconnect, model/delegate/method/view or trial-context change, inference failure, or the recording limit. Do not silently resume after recovery. Preserve a stopped partial trial for optional export and label why it ended. No-pose results with the camera and detector running remain part of the same trial. Background the tab only for the separately labelled comparison. Scheduled gaps remain elapsed time.
+3. **Bound browser memory.** Stop at **180 seconds or 30,000 data rows, whichever comes first**. These are engineering safety limits. Reserve one row for `trial_end` and check capacity before appending an entire frame and its associated joint rows. At the limit, retain existing rows, signal the stop, and mark the run incomplete if its planned window was shortened. Keep only one trial's scalar data and controlled identifiers in memory. Do not retain capture buffers.
+4. **Export locally and on request.** Freeze the observations at stop. Export a UTF-8 comma-separated file with a stable header in the order above, proper CSV escaping, decimal points, blank unavailable numeric cells, and one final `trial_end` row. Use a pseudonymous trial ID in the filename. Exclude formula-like free text and prohibit automatic download, network upload, or persistent browser cache/storage of recordings. Exporting does not restart the recorder.
+5. **Clean up.** Revoke temporary download URLs after use. Clear the in-memory trial on explicit discard or page exit and release recording hooks on teardown. A page close or refresh can discard an unexported trial. Record that limitation in the trial log. Keep any exported evidence in the approved private location and leave it out of Git.
+
+## Trial analysis and evidence reporting
+
+- **Comparable windows.** Join observations by trial and frame ID. Mark hold onset in the trial log against elapsed recording time. For the original three-second comfortable hold, use the middle second as the prespecified analysis window. Document any approved adaptation. Keep foreground and background, model, delegate, method, view, and capture conditions separate. Report incomplete or interrupted runs with their reason and observed duration.
+- **Mean absolute error (MAE).** For each eligible hold and target joint, take the median of available sampled angles in the specified window. Pair that hold estimate with the independent reading from the same hold and equivalent geometry. Calculate `sum(abs(prototype − reference)) / valid paired holds`. Report the valid and attempted hold counts, unavailable reasons, and group by movement, side, method, model and delegate as applicable. Do not treat each frame as an independent reference pair.
+- **Measurement jitter.** For each stationary hold and joint, calculate the range `maximum − minimum` of available samples in the same prespecified window. Report the sample count and summarize hold-level jitter separately by condition. With fewer than two valid samples, report jitter as unavailable. Exclude movement transitions and document unstable holds.
+- **Unusable-frame rate.** For the target joint and measurement window, divide sampled frames with an unavailable joint row, including sampled no-pose frames, by all sampled frames for that joint. Report numerator, denominator, and reasons. Separately report no-pose rate from all completed frame rows and the visibility-below-0.5 fraction among sampled target-joint rows with known visibility for comparison with the original study. Show the unknown-visibility count. The historical 0.5 figure is a descriptive reporting cutoff, not a replacement for the current experimental filter or an acceptance threshold. A zero denominator produces unavailable.
+- **Whole-trial inference FPS.** Divide completed frame rows, including no-pose, by the active recording duration in seconds from `trial_end`. Use the elapsed window including capture or scheduling gaps. For checkpoint or subwindow FPS, count frames within that window and divide by its elapsed seconds using a consistent half-open interval. Report incomplete trials separately. These measures represent completed inference throughput, not the camera's delivered frame rate.
+- **Whole-trial inference duration.** From frame rows only, count valid durations and report arithmetic mean, median, and nearest-rank P95 (the sorted observation at one-based rank `ceil(0.95 × n)`). With even sample counts, median is the mean of the middle pair. Report exclusions and sample count. With no valid durations, report the statistics as unavailable. Measurement rows are excluded.
+- **UI diagnostics.** Keep the current rolling latency summary of up to 120 valid inference durations and recent-window FPS as separate observations. At planned checkpoints, label them as UI readings. Whole-trial and subwindow statistics must come from the corresponding frame rows and elapsed window.
+
+Clinical tolerances, error limits, jitter and unusable-rate acceptance criteria, and feasibility classifications require physiotherapist approval. Keep Gate 0 pending until actual validation, the final feasibility report, and required sign-offs are complete.
 
 ## Step 10A — Full versus Lite performance
 

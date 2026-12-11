@@ -133,7 +133,9 @@ describe('Geometric joint measurements', () => {
     const changed = poseWithShoulders()
     delete changed.landmarks[23]
     changed.landmarks[14] = point(1, 0.25)
-    stream.acceptPose(changed, 1600, 800)
+    const fresh = stream.acceptPose(changed, 1600, 800)
+    expect(fresh?.[1]).toEqual({ status: 'available', degrees: 0, quality: passed })
+    expect(fresh?.[1]).not.toEqual(original[1])
     expect(publish).toHaveBeenLastCalledWith([missing, original[1], missing, missing, missing, missing])
     expect(publish).toHaveBeenCalledTimes(2)
 

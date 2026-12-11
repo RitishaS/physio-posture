@@ -84,7 +84,7 @@ export function createJointMeasurementStream(
         displayed = next
         publishedAt = time
         publish(next)
-        return
+        return next
       }
 
       // Publish validity losses immediately without refreshing other numeric values.
@@ -97,6 +97,7 @@ export function createJointMeasurementStream(
         displayed = next.map((result, index) => result.status === 'unavailable' ? result : previous[index])
         publish(displayed)
       }
+      return next
     },
   }
 }

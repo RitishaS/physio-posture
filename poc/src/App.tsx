@@ -8,6 +8,8 @@ import {
 } from './jointMeasurements'
 import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
 import { defaultMeasurementVisibility } from './measurementQuality'
+import { cameraViews, createTrialRecorder, downloadTrialCsv, movementCases, testIds } from './trialRecorder'
+import type { TrialMetadata } from './trialRecorder'
 import './App.css'
 
 type ModelState =
@@ -80,6 +82,19 @@ function stopTracks(stream: MediaStream) {
 }
 
 const modelSession = createPoseLandmarkerSession()
+const emptyTrialMetadata: TrialMetadata = {
+  trialId: '', testId: '', volunteerCode: '', movementCase: '', cameraView: '',
+}
+const trialStopLabels = {
+  manual: 'Manual stop',
+  camera_stopped: 'Camera stopped',
+  camera_disconnected: 'Camera disconnected',
+  configuration_changed: 'Configuration changed',
+  inference_error: 'Inference failed',
+  duration_limit: 'Duration limit reached',
+  row_limit: 'Row limit reached',
+  unmount: 'Page closed',
+}
 
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -97,6 +112,25 @@ function App() {
   const [measurementMethod, setMeasurementMethod] = useState<MeasurementMethod>(defaultMeasurementMethod)
   const [measurements, setMeasurements] = useState<Readonly<ReturnType<typeof measureJointAngles>>>()
   const [measurementStream] = useState(() => createJointMeasurementStream(setMeasurements))
+  const [trialMetadata, setTrialMetadata] = useState(emptyTrialMetadata)
+  const [trialError, setTrialError] = useState('')
+  const [, setTrialRefresh] = useState(0)
+  const refreshTrial = () => setTrialRefresh((revision) => revision + 1)
+  const [recorder] = useState(() => createTrialRecorder(undefined, refreshTrial))
+  const trial = recorder.snapshot()
+  const recording = trial.status === 'recording'
+
+  useEffect(() => {
+    if (!recording) return
+    const timer = setInterval(refreshTrial, 250)
+    return () => clearInterval(timer)
+  }, [recording])
+
+  function stopTrial(reason: Parameters<typeof recorder.stop>[0]) {
+    if (!recorder.activeToken()) return
+    recorder.stop(reason)
+    refreshTrial()
+  }
 
   useEffect(() => {
     const video = videoRef.current
@@ -149,7 +183,10 @@ function App() {
       cameraRef.current === camera && video.srcObject === stream &&
       tracks.some((track) => track.readyState === 'live')
     )
-    const handleVideoEmptied = () => measurementStream.clear()
+    const handleVideoEmptied = () => {
+      if (!isCameraActive()) stopTrial('camera_disconnected')
+      measurementStream.clear()
+    }
 
     video.addEventListener('emptied', handleVideoEmptied)
     poseDetection.start({
@@ -158,24 +195,34 @@ function App() {
       isCameraActive,
       onDiagnostics: setDiagnostics,
       onLandmarks: rendererRef.current?.render,
-      onPose: (pose) => measurementStream.acceptPose(pose, video.videoWidth, video.videoHeight),
+      onPose: (pose) => { if (!pose) measurementStream.clear() },
+      onInferenceStart: () => {
+        const token = recorder.activeToken()
+        return (pose, completedAt, duration) => {
+          const fresh = pose && measurementStream.acceptPose(pose, video.videoWidth, video.videoHeight)
+          if (token) recorder.record(token, completedAt, duration, fresh)
+        }
+      },
+      onInterrupted: stopTrial,
     })
 
     return () => {
       poseDetection.stop()
       video.removeEventListener('emptied', handleVideoEmptied)
     }
-  }, [status, model.status, modelSelection, poseDetection, measurementStream])
+  }, [status, model.status, modelSelection, poseDetection, measurementStream, recorder])
 
   useEffect(() => {
     return () => {
+      recorder.stop('unmount')
+      recorder.clear()
       // A permission prompt can outlive the page. Invalidate its request so
       // any stream it returns is immediately released.
       requestRef.current = null
 
       cameraRef.current?.release()
     }
-  }, [])
+  }, [recorder])
 
   async function startCamera() {
     const video = videoRef.current
@@ -220,6 +267,7 @@ function App() {
       }
       function handleTrackEnded() {
         if (cameraRef.current !== camera || tracks.some((track) => track.readyState === 'live')) return
+        stopTrial('camera_disconnected')
         poseDetection.stop()
         measurementStream.clear()
         setDiagnostics(idlePoseDiagnostics)
@@ -247,6 +295,7 @@ function App() {
   }
 
   function stopCamera() {
+    stopTrial('camera_stopped')
     poseDetection.stop()
     setDiagnostics(idlePoseDiagnostics)
 
@@ -264,12 +313,15 @@ function App() {
 
   function changeMeasurementMethod(next: string) {
     if (next !== 'image' && next !== 'world') return
+    if (next === measurementMethod) return
+    stopTrial('configuration_changed')
     measurementStream.selectMethod(next)
     setMeasurementMethod(next)
   }
 
   function changePoseModel(variant: string) {
     if (variant !== 'full' && variant !== 'lite') return
+    stopTrial('configuration_changed')
     poseDetection.stop()
     measurementStream.clear()
     setDiagnostics(idlePoseDiagnostics)
@@ -277,6 +329,30 @@ function App() {
     modelLeaseRef.current = null
     setModel({ status: 'Loading model' })
     setModelSelection({ variant })
+  }
+
+  function startTrial() {
+    const stream = cameraRef.current?.stream
+    const cameraActive = status === 'live' && !!stream && videoRef.current?.srcObject === stream
+      && stream.getVideoTracks().some((track) => track.readyState === 'live')
+    const configuration = model.status === 'Model ready' && modelLeaseRef.current?.getLandmarker()
+      ? { model: modelSelection.variant, delegate: model.delegate, method: measurementMethod }
+      : undefined
+    setTrialError(recorder.start(trialMetadata, configuration, cameraActive) ?? '')
+    refreshTrial()
+  }
+
+  function clearTrial() {
+    if (recorder.activeToken()) return
+    recorder.clear()
+    setTrialMetadata(emptyTrialMetadata)
+    setTrialError('')
+    refreshTrial()
+  }
+
+  function exportTrial() {
+    const file = recorder.exportCsv()
+    if (file) downloadTrialCsv(file)
   }
 
   const waitingForMeasurement = model.status === 'Model ready'
@@ -328,6 +404,50 @@ function App() {
           {' · '}Landmarks: {diagnostics.landmarkCount}
         </p>
       </section>
+      <section className="trial-recording" aria-labelledby="trial-recording-heading">
+        <h2 id="trial-recording-heading">Trial recording</h2>
+        <p>Use assigned pseudonymous codes. Movement and view codes are provisional testing metadata.</p>
+        <fieldset disabled={trial.status !== 'idle'} className="trial-metadata">
+          <legend>Trial metadata</legend>
+          <label>Trial ID
+            <input name="trialId" value={trialMetadata.trialId} placeholder="T001" maxLength={11}
+              onChange={(event) => setTrialMetadata({ ...trialMetadata, trialId: event.target.value })} />
+          </label>
+          <label>Volunteer code
+            <input name="volunteerCode" value={trialMetadata.volunteerCode} placeholder="V001" maxLength={11}
+              onChange={(event) => setTrialMetadata({ ...trialMetadata, volunteerCode: event.target.value })} />
+          </label>
+          {([
+            ['testId', 'Test ID', testIds],
+            ['movementCase', 'Movement case', movementCases],
+            ['cameraView', 'Camera view', cameraViews],
+          ] as const).map(([key, label, options]) => (
+            <label key={key}>{label}
+              <select name={key} value={trialMetadata[key]}
+                onChange={(event) => setTrialMetadata({ ...trialMetadata, [key]: event.target.value })}>
+                <option value="">Select</option>
+                {options.map((code) => <option key={code} value={code}>{code.replaceAll('_', ' ')}</option>)}
+              </select>
+            </label>
+          ))}
+        </fieldset>
+        <div className="camera-controls">
+          <button type="button" onClick={startTrial}
+            disabled={trial.status !== 'idle' || status !== 'live' || model.status !== 'Model ready'
+              || diagnostics.status === 'failed'}>Start Recording</button>
+          <button type="button" onClick={() => stopTrial('manual')} disabled={!recording}>Stop Recording</button>
+          <button type="button" onClick={exportTrial}
+            disabled={trial.status !== 'stopped' || !trial.frameCount}>Export CSV</button>
+          <button type="button" onClick={clearTrial} disabled={trial.status !== 'stopped'}>Clear Trial</button>
+        </div>
+        {trialError && <p className="camera-error" role="alert">{trialError}</p>}
+        <p role="status">{recording ? 'Recording' : trial.stopReason ? trialStopLabels[trial.stopReason] : 'Ready to record'}</p>
+        <dl className="inference-performance-grid">
+          <div><dt>Elapsed duration</dt><dd>{(trial.elapsedMs / 1000).toFixed(1)} s</dd></div>
+          <div><dt>Completed inferences</dt><dd>{trial.frameCount}</dd></div>
+          <div><dt>Recorded rows</dt><dd>{trial.rowCount}</dd></div>
+        </dl>
+      </section>
       <section aria-labelledby="inference-performance-heading" className="inference-performance">
         <h2 id="inference-performance-heading">Inference performance</h2>
         <dl className="inference-performance-grid">
@@ -347,7 +467,7 @@ function App() {
         </p>
         <label>
           Measurement method
-          <select value={measurementMethod} onChange={(event) => changeMeasurementMethod(event.target.value)}>
+          <select name="measurementMethod" value={measurementMethod} onChange={(event) => changeMeasurementMethod(event.target.value)}>
             <option value="image">2D Image</option>
             <option value="world">3D World</option>
           </select>

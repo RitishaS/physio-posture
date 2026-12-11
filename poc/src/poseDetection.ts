@@ -34,6 +34,8 @@ interface DetectionSource {
   onDiagnostics: (diagnostics: PoseDiagnostics) => void
   onLandmarks?: (landmarks: PoseLandmarkerResult['landmarks'][number] | undefined) => void
   onPose?: (pose: DetectedPose | undefined) => void
+  onInferenceStart?: () => (pose: DetectedPose | undefined, completedAt: number, duration: number) => void
+  onInterrupted?: (reason: 'camera_disconnected' | 'configuration_changed' | 'inference_error') => void
 }
 
 export function createPoseDetection() {
@@ -47,7 +49,9 @@ export function createPoseDetection() {
     cancel?.()
   }
 
-  function start({ video, getLandmarker, isCameraActive, onDiagnostics, onLandmarks, onPose }: DetectionSource) {
+  function start({
+    video, getLandmarker, isCameraActive, onDiagnostics, onLandmarks, onPose, onInferenceStart, onInterrupted,
+  }: DetectionSource) {
     if (cancelLoop || !getLandmarker() || !isCameraActive()) return
 
     let cancelFrame: (() => void) | undefined
@@ -90,7 +94,9 @@ export function createPoseDetection() {
       if (cancelLoop !== cancelThisLoop) return
       cancelFrame = undefined
       const model = getLandmarker()
-      if (!model || !isCameraActive()) {
+      const cameraActive = isCameraActive()
+      if (!model || !cameraActive) {
+        onInterrupted?.(cameraActive ? 'configuration_changed' : 'camera_disconnected')
         stop()
         onDiagnostics(idlePoseDiagnostics)
         return
@@ -114,16 +120,20 @@ export function createPoseDetection() {
         lastTimestampByModel.set(model, timestamp)
 
         let result: PoseLandmarkerResult
+        const onCompleted = onInferenceStart?.()
         const startedAt = performance.now()
         let completedAt: number
         try {
           result = model.detectForVideo(video, timestamp)
           completedAt = performance.now()
         } catch {
+          if (cancelLoop !== cancelThisLoop) return
+          onInterrupted?.('inference_error')
           stop()
           onDiagnostics({ ...idlePoseDiagnostics, status: 'failed' })
           return
         }
+        if (cancelLoop !== cancelThisLoop) return
         inference.recordCompleted(completedAt - startedAt)
 
         const landmarks = result.landmarks[0]
@@ -151,6 +161,7 @@ export function createPoseDetection() {
           })
         }
         publishPose(latestPose)
+        if (cancelLoop === cancelThisLoop) onCompleted?.(latestPose, completedAt, completedAt - startedAt)
       }
 
       scheduleFrame()

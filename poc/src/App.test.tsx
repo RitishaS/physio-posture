@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { measureJointAngles } from './jointMeasurements'
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('./skeletonRenderer', () => ({
 
 type View = ReactElement<{
   children?: unknown
+  name?: string
   ref?: { current: unknown }
   disabled?: boolean
   onClick?: () => void | Promise<void>
@@ -96,7 +98,7 @@ function mountApp() {
     const index = stateIndex++
     const slot = state[index] ??= {
       value: typeof initial === 'function' ? initial() : initial,
-      set: (value) => { state[index].value = value },
+      set: (value) => { state[index].value = typeof value === 'function' ? value(state[index].value) : value },
     }
     return [slot.value, slot.set]
   })
@@ -124,12 +126,13 @@ function mountApp() {
   const canvas = {}
   function find(type: string, label?: string) {
     return elements(view).find((element) => element.type === type && (
-      label === undefined || content(element) === label
+      label === undefined || content(element) === label || element.props.name === label
     ))!
   }
   render()
   return {
     find, render, video,
+    pendingFrame: () => frame!,
     tick(presentedFrames: number) {
       const callback = frame
       if (!callback) throw new Error('No inference frame scheduled')
@@ -187,6 +190,95 @@ describe('App camera lifecycle', () => {
     expect(app.render()).toContain('Camera is live.')
     expect(app.video.srcObject).toBe(stream)
   }
+
+  function startRecording() {
+    for (const [type, name, value] of [
+      ['input', 'trialId', 'T001'], ['input', 'volunteerCode', 'V001'], ['select', 'testId', 'B01'],
+      ['select', 'movementCase', 'neutral_standing'], ['select', 'cameraView', 'front'],
+    ]) {
+      app.find(type, name).props.onChange!({ target: { value } })
+      app.render()
+    }
+    app.find('button', 'Start Recording').props.onClick!()
+    expect(app.render()).toContain('Completed inferences0')
+    expect(app.find('button', 'Stop Recording').props.disabled).toBe(false)
+  }
+
+  it.each([
+    ['manual', 'Manual stop'],
+    ['camera', 'Camera stopped'],
+    ['disconnect', 'Camera disconnected'],
+    ['model', 'Configuration changed'],
+    ['method', 'Configuration changed'],
+    ['failure', 'Inference failed'],
+  ])('retains exportable rows after %s interruption', async (action, label) => {
+    const track = new Track()
+    await start(camera(track))
+    startRecording()
+    app.tick(1)
+    expect(app.render()).toContain('Completed inferences1')
+    expect(app.find('button', 'Export CSV').props.disabled).toBe(true)
+    switch (action) {
+      case 'manual': app.find('button', 'Stop Recording').props.onClick!(); break
+      case 'camera': app.find('button', 'Stop Camera').props.onClick!(); break
+      case 'disconnect': track.disconnect(); break
+      case 'model': app.find('select').props.onChange!({ target: { value: 'lite' } }); break
+      case 'method': app.find('select', 'measurementMethod').props.onChange!({ target: { value: 'world' } }); break
+      case 'failure':
+        detectForVideo.mockImplementationOnce(() => { throw new Error('inference failed') })
+        app.tick(2)
+        break
+    }
+    expect(app.render()).toContain(label)
+    expect(app.render()).toContain('Recorded rows8')
+    expect(app.find('button', 'Export CSV').props.disabled).toBe(false)
+    expect(app.find('button', 'Start Recording').props.disabled).toBe(true)
+    app.find('button', 'Clear Trial').props.onClick!()
+    expect(app.render()).toContain('Recorded rows0')
+    expect(app.find('button', 'Export CSV').props.disabled).toBe(true)
+  })
+
+  it('exports fresh sampled angles while the UI retains its previous angles', async () => {
+    await start(camera(new Track()))
+    startRecording()
+    app.tick(1)
+    const first = measureJointAngles({ landmarks, worldLandmarks: undefined }, 'image', 640, 480)[0]
+    const altered = landmarks.map((point, index) => index === 13 ? { ...point, x: 0.85, y: 0.8 } : point)
+    const changed = measureJointAngles({ landmarks: altered, worldLandmarks: undefined }, 'image', 640, 480)[0]
+    if (first.status !== 'available' || changed.status !== 'available') throw new Error('Expected synthetic angles')
+    expect(changed.degrees).not.toBe(first.degrees)
+    expect(app.render()).toContain(`Left shoulder${first.degrees.toFixed(1)}°`)
+    now = 105
+    detectForVideo.mockReturnValueOnce({ landmarks: [altered], worldLandmarks: [] })
+    app.tick(2)
+    expect(app.render()).toContain(`Left shoulder${first.degrees.toFixed(1)}°`)
+    app.find('button', 'Stop Recording').props.onClick!()
+    app.render()
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:trial')
+    vi.stubGlobal('document', {
+      body: { append: vi.fn() },
+      createElement: () => ({ click: vi.fn(), remove: vi.fn() }),
+    })
+    app.find('button', 'Export CSV').props.onClick!()
+    const csv = await (createUrl.mock.calls[0][0] as Blob).text()
+    expect(csv).toContain(`measurement,T001,B01,V001,105,2,neutral_standing,front,full,GPU,image,leftShoulder,${changed.degrees},available`)
+  })
+
+  it('clears active trial timers and rejects pending camera callbacks on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      await start(camera(new Track()))
+      startRecording()
+      const stale = app.pendingFrame()
+      expect(vi.getTimerCount()).toBe(2)
+      app.unmount()
+      stale(0, { presentedFrames: 1 } as VideoFrameCallbackMetadata)
+      expect(detectForVideo).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('clears active detection and measurements when the last video track ends, then restarts', async () => {
     const first = new Track()
