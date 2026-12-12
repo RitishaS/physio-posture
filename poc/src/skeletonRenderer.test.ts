@@ -8,6 +8,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 function setup() {
   const context = {
+    strokeStyle: '', fillStyle: '', lineWidth: 0, lineCap: '',
     setTransform: vi.fn(), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
     beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
     stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(), setLineDash: vi.fn(),
@@ -104,33 +105,15 @@ describe('Skeleton renderer', () => {
     expect(s.context.arc.mock.calls).toHaveLength(points.filter(Boolean).length)
     expect(s.context.lineTo).toHaveBeenCalled()
 
-    renderer.setVisualization('standing', 'front')
-    expect(s.context.fillText.mock.calls.map(([text]) => text)).toEqual([
-      expect.stringMatching(/^Shoulder alignment tilt/),
-      expect.stringMatching(/^Hip alignment tilt/),
-      expect.stringMatching(/^Trunk inclination/),
-    ])
-
-    s.context.fillText.mockClear()
     s.context.arc.mockClear()
-    s.context.lineTo.mockClear()
     renderer.setVisualization('sitting', 'left_side')
-    expect(s.context.fillText.mock.calls.map(([text]) => text)).toEqual([
-      '55.0°', expect.stringMatching(/^Trunk inclination/),
-    ])
-    expect(s.context.lineTo.mock.calls[0]).toEqual([mirrored ? 500 : 180, 480])
-    expect(s.context.lineTo.mock.calls.some(([x]) => x === 660)).toBe(false)
-    const arcs = s.context.arc.mock.calls.filter((call) => call.length === 6)
-    expect(arcs).toHaveLength(2)
-    expect(arcs[1][0]).toBeCloseTo(mirrored ? 532 : 148)
-    expect(arcs[1][1]).toBeCloseTo(393.6)
-
-    s.context.fillText.mockClear()
-    renderer.setVisualization('sitting', 'right_side')
-    expect(s.context.fillText.mock.calls.map(([text]) => text)).toEqual([
-      '66.0°', expect.stringMatching(/^Trunk inclination/),
-    ])
-
+    expect(s.context.arc.mock.calls.map(([x]) => x)).toEqual(
+      [7, 11, 23, 25, 27].map(i => 20 + 640 * (mirrored ? 1 - points[i]!.x : points[i]!.x)),
+    )
+    expect(s.context.fillText).not.toHaveBeenCalled()
+    renderer.setVisualization('general', '')
+    expect(s.context.fillText).toHaveBeenCalled()
+    expect(s.context.arc.mock.calls.some(call => call.length === 6)).toBe(true)
     renderer.render()
     s.context.fillText.mockClear()
     s.context.setLineDash.mockClear()
@@ -140,6 +123,90 @@ describe('Skeleton renderer', () => {
     expect(s.context.fillText).not.toHaveBeenCalled()
     expect(s.context.setLineDash).not.toHaveBeenCalled()
     expect(s.context.arc).not.toHaveBeenCalled()
+    renderer.dispose()
+  })
+
+  const views = ['front', 'rear', 'left_side', 'right_side'] as const
+  it.each((['standing', 'sitting'] as const).flatMap(mode => views.map(view => [mode, view] as const)))(
+    'renders independent static layers for %s %s', (mode, view) => {
+      const s = setup()
+      const c = s.context
+      const renderer = s.create()
+      const points = Array.from({ length: 33 }, () => landmark(0.1, 0.1))
+      const indices = [7, 8, 11, 12, 23, 24, 25, 26, 27, 28]
+      indices.forEach((id, i) => { points[id] = landmark(i % 2 ? 0.75 : 0.25, Math.floor(i / 2) / 4) })
+      points[12].y = 0.5
+      const bilateral = view === 'front' || view === 'rear'
+      const xs = bilateral ? [100, 220] : [view === 'left_side' ? 100 : 220]
+      const trunk = [160, 90, 160, 67.5]
+      const alignments = bilateral ? [[100, 45, 220, 90], [100, 90, 220, 90], trunk] : [trunk]
+      const legs = xs.flatMap(x => [[x, 90, x, 135], [x, 135, x, 180]])
+      const neck = bilateral ? [160, 0, 160, 67.5] : [xs[0], 0, xs[0], xs[0] === 100 ? 45 : 90]
+      const lines: Record<string, number[][]> = {}
+      let start: number[] = []
+      c.moveTo.mockImplementation((x, y) => { start = [x, y] })
+      c.lineTo.mockImplementation((x, y) => {
+        const color = c.strokeStyle
+        expect(c.lineWidth).toBe(color === '#22C55E' ? 2 : 3)
+        expect(c.lineCap).toBe('round')
+        lines[color] ??= []
+        lines[color].push([...start, x, y])
+      })
+      renderer.setVisualization(mode, view)
+      renderer.render(points, Array(6).fill(available(45)), 'image')
+      for (const [green, red] of [[true, false], [true, true], [false, true], [false, false]]) {
+        for (const key of Object.keys(lines)) delete lines[key]
+        c.arc.mockClear()
+        renderer.setReferenceLinesVisible(green)
+        renderer.setDeviationLinesVisible(red)
+        expect(lines['#A855F7']).toEqual(bilateral
+          ? [...legs, neck, ...(red ? [] : alignments)]
+          : [neck, ...legs, ...(red ? [] : alignments)])
+        expect(lines['#EF4444']).toEqual(red ? alignments : undefined)
+        const guides = lines['#22C55E'] ?? []
+        expect(guides).toHaveLength(green ? alignments.length : 0)
+        if (green) {
+          expect(guides.at(-1)).toEqual([160, 91.125, 160, 66.375])
+          if (bilateral) {
+            const [a, b, d, e] = guides[0]
+            expect([a + d, b, e]).toEqual([320, 67.5, 67.5])
+            expect(a).toBeGreaterThan(40)
+            expect(a).toBeLessThan(100)
+            expect(guides[1]).toEqual([88, 90, 232, 90])
+          }
+        }
+        expect(c.arc.mock.calls).toEqual(indices.filter(i => xs.includes(points[i].x * 240 + 40))
+          .map(i => [points[i].x * 240 + 40, points[i].y * 180, 4.5, 0, 2 * Math.PI]))
+        expect([c.fillStyle, c.strokeStyle, c.lineWidth]).toEqual(['#A855F7', '#FFFFFF', 1.5])
+      }
+      expect(c.rect).toHaveBeenCalledWith(40, 0, 240, 180)
+      expect(c.clip).toHaveBeenCalled()
+      expect(c.setLineDash).not.toHaveBeenCalled()
+      expect(c.fillText).not.toHaveBeenCalled()
+      expect(c.fillRect).not.toHaveBeenCalled()
+      renderer.dispose()
+    },
+  )
+
+  it('drops invalid bilateral geometry without substituting a side and clears on pose loss', () => {
+    const s = setup()
+    const renderer = s.create()
+    renderer.setVisualization('standing', 'left_side')
+    renderer.setReferenceLinesVisible(true)
+    renderer.setDeviationLinesVisible(true)
+    const points = postureLandmarks()
+    renderer.render(points)
+    expect(s.context.lineTo).toHaveBeenCalledTimes(3)
+    points[24]!.visibility = 0.69
+    s.context.lineTo.mockClear()
+    renderer.render(points)
+    expect(s.context.lineTo).toHaveBeenCalledTimes(1)
+    points[7]!.x = -0.1
+    s.context.lineTo.mockClear()
+    renderer.render(points)
+    renderer.render()
+    s.resize()
+    expect(s.context.lineTo).not.toHaveBeenCalled()
     renderer.dispose()
   })
 

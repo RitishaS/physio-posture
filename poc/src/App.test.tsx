@@ -222,7 +222,7 @@ describe('App camera lifecycle', () => {
     return app.render()
   }
 
-  it('requires a fresh manual selection for each posture mode and separates hidden angles from unavailable angles', async () => {
+  it('requires a fresh manual selection for each posture mode and hides the entire angle panel in static modes', async () => {
     expect(app.find('select', 'visualizationMode').props.value).toBe('general')
     expect(app.find('select', 'visualizationView')).toBeUndefined()
     await start(camera(new Track()))
@@ -230,26 +230,26 @@ describe('App camera lifecycle', () => {
     expect(app.render()).toContain('Left shoulder')
 
     const waiting = selectVisualization('visualizationMode', 'standing')
-    expect(waiting).toContain('Select a visualization camera view to show measurements.')
-    expect(waiting).toContain('Joint angles are hidden in this visualization view.')
+    expect(waiting).toContain('Select a visualization camera view to enable reference and deviation lines.')
+    expect(waiting).not.toContain('Geometric included angles')
     expect(waiting).not.toContain('Left knee')
     expect(app.find('select', 'visualizationView').props.value).toBe('')
     expect(mocks.setVisualization).toHaveBeenLastCalledWith('standing', '')
 
     const side = selectVisualization('visualizationView', 'left_side')
-    expect(side).toContain('Left knee')
+    expect(side).not.toContain('Left knee')
     expect(side).not.toContain('Right knee')
-    expect(side).toContain('Other joint angles are hidden in this visualization view.')
+    expect(app.find('select', 'measurementMethod')).toBeUndefined()
     expect(mocks.setVisualization).toHaveBeenLastCalledWith('standing', 'left_side')
     expect(detectForVideo).toHaveBeenCalledOnce()
 
     const invalid = landmarks.map((point, index) => index === 25 ? { ...point, visibility: 0.5 } : point)
     detectForVideo.mockReturnValueOnce({ landmarks: [invalid], worldLandmarks: [] })
     app.tick(2)
-    expect(app.render()).toContain('Required landmark below the visibility threshold')
+    expect(app.render()).not.toContain('Required landmark below the visibility threshold')
     expect(selectVisualization('visualizationMode', 'sitting')).not.toContain('Left knee')
     expect(app.find('select', 'visualizationView').props.value).toBe('')
-    expect(selectVisualization('visualizationView', 'right_side')).toContain('Right knee')
+    expect(selectVisualization('visualizationView', 'right_side')).not.toContain('Right knee')
     expect(selectVisualization('visualizationMode', 'general')).toContain('Left shoulder')
     expect(app.find('select', 'visualizationView')).toBeUndefined()
     expect(detectForVideo).toHaveBeenCalledTimes(2)

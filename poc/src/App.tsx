@@ -10,7 +10,7 @@ import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
 import { defaultMeasurementVisibility } from './measurementQuality'
 import { cameraViews, createTrialRecorder, downloadTrialCsv, movementCases, testIds, validateTrialMetadata } from './trialRecorder'
 import type { TrialMetadata } from './trialRecorder'
-import { getVisualizationPolicy, visualizationModes, visualizationViews } from './postureVisualization'
+import { visualizationModes, visualizationViews } from './postureVisualization'
 import type { VisualizationMode, VisualizationView } from './postureVisualization'
 import './App.css'
 
@@ -406,7 +406,6 @@ function App() {
     : 'Pose model unavailable'
   const recordingBlocker = getRecordingReadiness().blocker
   const { mode, view } = visualization
-  const { joints: visibleJoints } = getVisualizationPolicy(mode, view)
   const viewMismatch = mode !== 'general' && view && trialMetadata.cameraView && view !== trialMetadata.cameraView
   const trialViewLabel = visualizationViews.find(({ value }) => value === trialMetadata.cameraView)?.label
     ?? trialMetadata.cameraView.replaceAll('_', ' ')
@@ -458,7 +457,7 @@ function App() {
           Standing and Sitting are manually selected, experimental displays. They provide no automatic posture
           recognition or clinical assessment.
         </p>
-        {mode !== 'general' && !view && <p role="status">Select a visualization camera view to show measurements.</p>}
+        {mode !== 'general' && !view && <p role="status">Select a visualization camera view to enable reference and deviation lines.</p>}
       </fieldset>
       <label>
         <input
@@ -493,8 +492,9 @@ function App() {
         Deviation Lines
       </label>
       <p id="deviation-lines-description">
-        Experimental 2D image-plane angles. Camera tilt, perspective, and body rotation affect these values.
-        Clinical validation is pending.
+        {mode === 'general'
+          ? 'Experimental 2D image-plane angles. Camera tilt, perspective, and body rotation affect these values. Clinical validation is pending.'
+          : 'Red highlights detected alignment only. It does not indicate clinical risk.'}
       </p>
       <label className="pose-model-selector">
         Pose model
@@ -587,7 +587,7 @@ function App() {
           <div><dt>P95 latency</dt><dd>{diagnostics.inference ? `${diagnostics.inference.p95Ms.toFixed(2)} ms` : '—'}</dd></div>
         </dl>
       </section>
-      <section className="joint-measurements" aria-labelledby="joint-measurements-heading">
+      {mode === 'general' && <section className="joint-measurements" aria-labelledby="joint-measurements-heading">
         <h2 id="joint-measurements-heading">Geometric included angles</h2>
         <p>
           Experimental measurements without clinical range-of-motion validation.
@@ -600,15 +600,8 @@ function App() {
             <option value="world">3D World</option>
           </select>
         </label>
-        {visibleJoints.length < measuredJoints.length && (
-          <p id="joint-visibility-description">
-            {visibleJoints.length ? 'Other joint angles are hidden in this visualization view.'
-              : 'Joint angles are hidden in this visualization view.'}
-          </p>
-        )}
-        {visibleJoints.length > 0 && <dl className="joint-measurements-grid">
+        <dl className="joint-measurements-grid">
           {measuredJoints.map(({ key, label }, index) => {
-            if (!visibleJoints.includes(key)) return null
             const measurement = measurements?.[index]
             const minimumVisibility = measurement?.quality.minimumVisibility
             return (
@@ -627,8 +620,8 @@ function App() {
               </div>
             )
           })}
-        </dl>}
-      </section>
+        </dl>
+      </section>}
     </main>
   )
 }

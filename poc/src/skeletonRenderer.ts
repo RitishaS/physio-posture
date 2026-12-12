@@ -238,6 +238,91 @@ function drawAngleLabels(
   }
 }
 
+type Policy = ReturnType<typeof getVisualizationPolicy>
+type Line = [ImagePoint, ImagePoint]
+
+function drawStaticPosture(
+  context: CanvasRenderingContext2D,
+  landmarks: Landmarks,
+  project: (point: ImagePoint) => ImagePoint,
+  skeleton: NonNullable<Policy['skeleton']>,
+  visible: Policy['deviations'],
+  references: boolean,
+  highlights: boolean,
+  threshold: number,
+  video: HTMLVideoElement,
+) {
+  const purple = '#A855F7'
+  const guides: Line[] = []
+  const base: Line[] = []
+  const red: Line[] = []
+  const valid = landmarks.map((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 &&
+    p.visibility >= threshold && p.visibility <= 1 ? p : undefined)
+  for (const [a, b] of skeleton.connections) {
+    const from = valid[a]
+    const to = valid[b]
+    if (from && to) base.push([project(from), project(to)])
+  }
+  if (skeleton.bilateral) {
+    const head = getHeadToShoulderSegment(valid, threshold)
+    if (head) base.push([project(head.head), project(head.shoulders)])
+  }
+
+  // Each alignment belongs to exactly one stroke layer, even at zero tilt.
+  const geometry = measurePostureDeviations(getPostureLandmarks(valid), video.videoWidth, video.videoHeight)
+  for (const key of ['shoulder', 'hip', 'trunk'] as const) {
+    const segment = geometry[key]
+    if (!segment || (!skeleton.bilateral && key !== 'trunk')) continue
+    const start = project(segment.start)
+    const end = project(segment.end)
+    const enabled = visible.includes(key)
+    const layer = highlights && enabled ? red : base
+    layer.push([start, end])
+    if (!references || !enabled) continue
+
+    const { x, y } = project(segment.anchor)
+    const length = Math.hypot(end.x - start.x, end.y - start.y)
+    if (segment.axis === 'horizontal') {
+      guides.push([{ x: x - length * 0.6, y }, { x: x + length * 0.6, y }])
+    } else {
+      const extent = (end.y > y ? 1 : -1) * length
+      guides.push([{ x, y: y - extent * 0.05 }, { x, y: y + extent * 1.05 }])
+    }
+  }
+
+  context.lineCap = 'round'
+  context.lineJoin = 'round'
+  function stroke(lines: Line[], color: string, width: number) {
+    if (!lines.length) return
+    context.strokeStyle = color
+    context.lineWidth = width
+    context.beginPath()
+    for (const [from, to] of lines) {
+      context.moveTo(from.x, from.y)
+      context.lineTo(to.x, to.y)
+    }
+    context.stroke()
+  }
+  stroke(guides, '#22C55E', 2)
+  stroke(base, purple, 3)
+  stroke(red, '#EF4444', 3)
+
+  context.fillStyle = purple
+  context.strokeStyle = '#FFFFFF'
+  context.lineWidth = 1.5
+  context.beginPath()
+  for (const index of skeleton.markers) {
+    const point = valid[index]
+    if (!point) continue
+    const { x, y } = project(point)
+    context.moveTo(x + 4.5, y)
+    context.arc(x, y, 4.5, 0, 2 * Math.PI)
+  }
+  context.fill()
+  context.stroke()
+}
+
 export function createSkeletonRenderer(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
@@ -279,15 +364,15 @@ export function createSkeletonRenderer(
         x: rect.x + (mirrored ? 1 - x : x) * rect.width,
         y: rect.y + y * rect.height,
       })
-      const points = landmarks.map((landmark) => {
+      const points = visualization.skeleton ? [] : landmarks.map((landmark) => {
         if (!landmark || !Number.isFinite(landmark.x) || !Number.isFinite(landmark.y) ||
           !Number.isFinite(landmark.visibility) || landmark.visibility < visibilityThreshold) {
           return undefined
         }
         return project(landmark)
       })
-      const headToShoulder = getHeadToShoulderSegment(landmarks, visibilityThreshold)
-      const posture = visualization.deviations.length && (referenceLinesVisible || deviationLinesVisible)
+      const headToShoulder = visualization.skeleton ? undefined : getHeadToShoulderSegment(landmarks, visibilityThreshold)
+      const posture = !visualization.skeleton && visualization.deviations.length && (referenceLinesVisible || deviationLinesVisible)
         ? getPostureLandmarks(landmarks)
         : undefined
       const deviations = deviationLinesVisible && posture
@@ -315,6 +400,11 @@ export function createSkeletonRenderer(
         context.beginPath()
         context.rect(rect.x, rect.y, rect.width, rect.height)
         context.clip()
+        if (visualization.skeleton) {
+          drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
+            referenceLinesVisible, deviationLinesVisible, visibilityThreshold, video)
+          return
+        }
 
         if (posture) {
           const hips = posture.hips && project(posture.hips.midpoint)
