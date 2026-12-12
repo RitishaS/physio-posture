@@ -6,6 +6,10 @@ import { measureJointAngles } from './jointMeasurements'
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn(),
   renderSkeleton: vi.fn(),
+  clearAngles: vi.fn(),
+  setReferenceLinesVisible: vi.fn(),
+  setDeviationLinesVisible: vi.fn(),
+  setVisualization: vi.fn(),
   useEffect: vi.fn(),
   useRef: vi.fn(),
   useState: vi.fn(),
@@ -25,16 +29,26 @@ vi.mock('./poseLandmarker', () => ({
 }))
 
 vi.mock('./skeletonRenderer', () => ({
-  createSkeletonRenderer: () => ({ render: mocks.renderSkeleton, dispose: vi.fn() }),
+  createSkeletonRenderer: () => ({
+    render: mocks.renderSkeleton,
+    clearAngles: mocks.clearAngles,
+    setReferenceLinesVisible: mocks.setReferenceLinesVisible,
+    setDeviationLinesVisible: mocks.setDeviationLinesVisible,
+    setVisualization: mocks.setVisualization,
+    dispose: vi.fn(),
+  }),
 }))
 
 type View = ReactElement<{
   children?: unknown
+  id?: string
   name?: string
+  value?: string
   ref?: { current: unknown }
   disabled?: boolean
+  checked?: boolean
   onClick?: () => void | Promise<void>
-  onChange?: (event: { target: { value: string } }) => void
+  onChange?: (event: { target: { value: string; checked?: boolean } }) => void
 }>
 
 function isElement(value: unknown): value is View {
@@ -126,7 +140,7 @@ function mountApp() {
   const canvas = {}
   function find(type: string, label?: string) {
     return elements(view).find((element) => element.type === type && (
-      label === undefined || content(element) === label || element.props.name === label
+      label === undefined || content(element) === label || element.props.name === label || element.props.id === label
     ))!
   }
   render()
@@ -155,11 +169,17 @@ describe('App camera lifecycle', () => {
     visibility: 1,
   }))
   let now: number
-  const detectForVideo = vi.fn(() => {
+  const detectForVideo = vi.fn((): { landmarks: typeof landmarks[]; worldLandmarks: typeof landmarks[] } => {
     now += 5
     return { landmarks: [landmarks], worldLandmarks: [] }
   })
   let app: ReturnType<typeof mountApp>
+
+  function click(label: string) {
+    const button = app.find('button', label)
+    expect(button.props.disabled).toBe(false)
+    return button.props.onClick!()
+  }
 
   beforeEach(async () => {
     vi.resetAllMocks()
@@ -183,26 +203,191 @@ describe('App camera lifecycle', () => {
   })
 
   async function start(stream: ReturnType<typeof camera>) {
-    const button = app.find('button', 'Start Camera')
-    expect(button.props.disabled).toBe(false)
     getUserMedia.mockResolvedValueOnce(stream)
-    await button.props.onClick!()
+    await click('Start Camera')
     expect(app.render()).toContain('Camera is live.')
     expect(app.video.srcObject).toBe(stream)
   }
 
-  function startRecording() {
+  function toggleReferenceLines(checked: boolean) {
+    app.find('input', 'referenceLines').props.onChange!({ target: { value: 'on', checked } })
+  }
+
+  function toggleDeviationLines(checked: boolean) {
+    app.find('input', 'deviationLines').props.onChange!({ target: { value: 'on', checked } })
+  }
+
+  function selectVisualization(control: 'visualizationMode' | 'visualizationView', value: string) {
+    app.find('select', control).props.onChange!({ target: { value } })
+    return app.render()
+  }
+
+  it('requires a fresh manual selection for each posture mode and separates hidden angles from unavailable angles', async () => {
+    expect(app.find('select', 'visualizationMode').props.value).toBe('general')
+    expect(app.find('select', 'visualizationView')).toBeUndefined()
+    await start(camera(new Track()))
+    app.tick(1)
+    expect(app.render()).toContain('Left shoulder')
+
+    const waiting = selectVisualization('visualizationMode', 'standing')
+    expect(waiting).toContain('Select a visualization camera view to show measurements.')
+    expect(waiting).toContain('Joint angles are hidden in this visualization view.')
+    expect(waiting).not.toContain('Left knee')
+    expect(app.find('select', 'visualizationView').props.value).toBe('')
+    expect(mocks.setVisualization).toHaveBeenLastCalledWith('standing', '')
+
+    const side = selectVisualization('visualizationView', 'left_side')
+    expect(side).toContain('Left knee')
+    expect(side).not.toContain('Right knee')
+    expect(side).toContain('Other joint angles are hidden in this visualization view.')
+    expect(mocks.setVisualization).toHaveBeenLastCalledWith('standing', 'left_side')
+    expect(detectForVideo).toHaveBeenCalledOnce()
+
+    const invalid = landmarks.map((point, index) => index === 25 ? { ...point, visibility: 0.5 } : point)
+    detectForVideo.mockReturnValueOnce({ landmarks: [invalid], worldLandmarks: [] })
+    app.tick(2)
+    expect(app.render()).toContain('Required landmark below the visibility threshold')
+    expect(selectVisualization('visualizationMode', 'sitting')).not.toContain('Left knee')
+    expect(app.find('select', 'visualizationView').props.value).toBe('')
+    expect(selectVisualization('visualizationView', 'right_side')).toContain('Right knee')
+    expect(selectVisualization('visualizationMode', 'general')).toContain('Left shoulder')
+    expect(app.find('select', 'visualizationView')).toBeUndefined()
+    expect(detectForVideo).toHaveBeenCalledTimes(2)
+  })
+
+  it('defaults deviation lines to off and toggles them during World joint measurement without another inference', async () => {
+    expect(app.find('input', 'deviationLines').props.checked).toBe(false)
+    expect(content(app.find('p', 'deviation-lines-description'))).toContain('Experimental 2D image-plane angles')
+    await start(camera(new Track()))
+    app.find('select', 'measurementMethod').props.onChange!({ target: { value: 'world' } })
+    app.tick(1)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expect.any(Array), 'world')
+    expect(mocks.setDeviationLinesVisible).not.toHaveBeenCalled()
+    toggleDeviationLines(true)
+    app.render()
+    expect(app.find('input', 'deviationLines').props.checked).toBe(true)
+    toggleDeviationLines(false)
+    app.render()
+    expect(app.find('input', 'deviationLines').props.checked).toBe(false)
+    expect(mocks.setDeviationLinesVisible.mock.calls).toEqual([[true], [false]])
+    expect(detectForVideo).toHaveBeenCalledOnce()
+  })
+
+  it('starts with reference lines off and toggles the renderer without requesting another inference', async () => {
+    expect(app.find('input', 'referenceLines').props.checked).toBe(false)
+    expect(content(app.find('p', 'reference-lines-description'))).toContain('Experimental image-axis guides')
+    await start(camera(new Track()))
+    app.tick(1)
+    expect(mocks.setReferenceLinesVisible).not.toHaveBeenCalled()
+    toggleReferenceLines(true)
+    expect(mocks.setReferenceLinesVisible).toHaveBeenLastCalledWith(true)
+    app.render()
+    expect(app.find('input', 'referenceLines').props.checked).toBe(true)
+    toggleReferenceLines(false)
+    expect(mocks.setReferenceLinesVisible).toHaveBeenLastCalledWith(false)
+    expect(detectForVideo).toHaveBeenCalledOnce()
+    expect(mocks.renderSkeleton).toHaveBeenCalledOnce()
+  })
+
+  it.each(['pose loss', 'camera stop', 'disconnect', 'model switch'])(
+    'clears the renderer before reference and deviation toggles after %s',
+    async (event) => {
+      const track = new Track()
+      await start(camera(track))
+      toggleReferenceLines(true)
+      toggleDeviationLines(true)
+      app.tick(1)
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expect.any(Array), 'image')
+
+      switch (event) {
+        case 'pose loss':
+          detectForVideo.mockReturnValueOnce({ landmarks: [], worldLandmarks: [] })
+          app.tick(2)
+          break
+        case 'camera stop': click('Stop Camera'); break
+        case 'disconnect': track.disconnect(); break
+        case 'model switch': app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } }); break
+      }
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+      toggleReferenceLines(false)
+      toggleReferenceLines(true)
+      toggleDeviationLines(false)
+      toggleDeviationLines(true)
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+      expect(detectForVideo).toHaveBeenCalledTimes(event === 'pose loss' ? 2 : 1)
+    },
+  )
+
+  function fillTrialMetadata(trialId = 'T001', volunteerCode = 'V001') {
     for (const [type, name, value] of [
-      ['input', 'trialId', 'T001'], ['input', 'volunteerCode', 'V001'], ['select', 'testId', 'B01'],
+      ['input', 'trialId', trialId], ['input', 'volunteerCode', volunteerCode], ['select', 'testId', 'B01'],
       ['select', 'movementCase', 'neutral_standing'], ['select', 'cameraView', 'front'],
     ]) {
       app.find(type, name).props.onChange!({ target: { value } })
       app.render()
     }
-    app.find('button', 'Start Recording').props.onClick!()
+  }
+
+  function startRecording() {
+    fillTrialMetadata()
+    click('Start Recording')
     expect(app.render()).toContain('Completed inferences0')
     expect(app.find('button', 'Stop Recording').props.disabled).toBe(false)
   }
+
+  function expectRecordingBlocked(reason: string) {
+    app.render()
+    expect(content(app.find('p', 'trial-recording-status'))).toBe(reason)
+    expect(app.find('button', 'Start Recording').props.disabled).toBe(true)
+  }
+
+  it('explains an inactive camera and enables recording once Full is ready on GPU with a live track', async () => {
+    fillTrialMetadata()
+    expectRecordingBlocked('Camera is off.')
+    await start(camera(new Track()))
+    expect(app.render()).toContain('Model ready (GPU) · Full')
+    expect(app.render()).toContain('Ready to record')
+    click('Start Recording')
+    expect(app.render()).toContain('Recording is already in progress.')
+  })
+
+  it('explains model loading and enables recording when Lite finishes loading on CPU', async () => {
+    await start(camera(new Track()))
+    fillTrialMetadata()
+    let finishLoading!: (delegate: 'CPU') => void
+    const ready = new Promise<'CPU'>((resolve) => { finishLoading = resolve })
+    mocks.acquire.mockReturnValueOnce({
+      ready,
+      getLandmarker: () => ({ detectForVideo }),
+      release: vi.fn(),
+    })
+    app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } })
+    expectRecordingBlocked('Pose model: Loading model.')
+    expect(mocks.acquire).toHaveBeenLastCalledWith('lite')
+    finishLoading('CPU')
+    await ready
+    expect(app.render()).toContain('Model ready (CPU) · Lite')
+    expect(app.render()).toContain('Ready to record')
+    click('Start Recording')
+  })
+
+  it('recomputes metadata blockers as invalid IDs and missing selections are corrected', async () => {
+    await start(camera(new Track()))
+    fillTrialMetadata('T01', 'V01')
+    expect(app.render()).toContain('T followed by 3 to 10 digits, for example T001.')
+    expect(app.render()).toContain('V followed by 3 to 10 digits, for example V001.')
+    expectRecordingBlocked('Use T followed by 3 to 10 digits for the trial ID.')
+    app.find('input', 'trialId').props.onChange!({ target: { value: 't001' } })
+    expectRecordingBlocked('Use V followed by 3 to 10 digits for the volunteer code.')
+    expect(app.render()).not.toContain('Use T followed by 3 to 10 digits for the trial ID.')
+    app.find('input', 'volunteerCode').props.onChange!({ target: { value: 'v001' } })
+    app.find('select', 'cameraView').props.onChange!({ target: { value: '' } })
+    expectRecordingBlocked('Select a camera view.')
+    app.find('select', 'cameraView').props.onChange!({ target: { value: 'front' } })
+    expect(app.render()).toContain('Ready to record')
+    expect(app.render()).not.toContain('Select a camera view.')
+    click('Start Recording')
+  })
 
   it.each([
     ['manual', 'Manual stop'],
@@ -219,10 +404,10 @@ describe('App camera lifecycle', () => {
     expect(app.render()).toContain('Completed inferences1')
     expect(app.find('button', 'Export CSV').props.disabled).toBe(true)
     switch (action) {
-      case 'manual': app.find('button', 'Stop Recording').props.onClick!(); break
-      case 'camera': app.find('button', 'Stop Camera').props.onClick!(); break
+      case 'manual': click('Stop Recording'); break
+      case 'camera': click('Stop Camera'); break
       case 'disconnect': track.disconnect(); break
-      case 'model': app.find('select').props.onChange!({ target: { value: 'lite' } }); break
+      case 'model': app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } }); break
       case 'method': app.find('select', 'measurementMethod').props.onChange!({ target: { value: 'world' } }); break
       case 'failure':
         detectForVideo.mockImplementationOnce(() => { throw new Error('inference failed') })
@@ -233,7 +418,7 @@ describe('App camera lifecycle', () => {
     expect(app.render()).toContain('Recorded rows8')
     expect(app.find('button', 'Export CSV').props.disabled).toBe(false)
     expect(app.find('button', 'Start Recording').props.disabled).toBe(true)
-    app.find('button', 'Clear Trial').props.onClick!()
+    click('Clear Trial')
     expect(app.render()).toContain('Recorded rows0')
     expect(app.find('button', 'Export CSV').props.disabled).toBe(true)
   })
@@ -248,20 +433,82 @@ describe('App camera lifecycle', () => {
     if (first.status !== 'available' || changed.status !== 'available') throw new Error('Expected synthetic angles')
     expect(changed.degrees).not.toBe(first.degrees)
     expect(app.render()).toContain(`Left shoulder${first.degrees.toFixed(1)}°`)
+    selectVisualization('visualizationMode', 'standing')
+    selectVisualization('visualizationView', 'front')
+    expect(app.find('p', 'trial-view-mismatch')).toBeUndefined()
+    selectVisualization('visualizationView', 'right_side')
+    expect(content(app.find('p', 'trial-view-mismatch'))).toContain('Visualization view (Right Side) differs from trial')
+    expect(app.find('select', 'cameraView').props.value).toBe('front')
+    expect(app.find('button', 'Stop Recording').props.disabled).toBe(false)
     now = 105
     detectForVideo.mockReturnValueOnce({ landmarks: [altered], worldLandmarks: [] })
     app.tick(2)
-    expect(app.render()).toContain(`Left shoulder${first.degrees.toFixed(1)}°`)
-    app.find('button', 'Stop Recording').props.onClick!()
+    expect(mocks.renderSkeleton).toHaveBeenCalledTimes(2)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(
+      altered, measureJointAngles({ landmarks: altered, worldLandmarks: undefined }, 'image', 640, 480),
+      'image',
+    )
+    expect(app.render()).not.toContain('Left shoulder')
+    expect(selectVisualization('visualizationMode', 'general')).toContain(`Left shoulder${first.degrees.toFixed(1)}°`)
+    click('Stop Recording')
     app.render()
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:trial')
     vi.stubGlobal('document', {
       body: { append: vi.fn() },
       createElement: () => ({ click: vi.fn(), remove: vi.fn() }),
     })
-    app.find('button', 'Export CSV').props.onClick!()
+    click('Export CSV')
     const csv = await (createUrl.mock.calls[0][0] as Blob).text()
     expect(csv).toContain(`measurement,T001,B01,V001,105,2,neutral_standing,front,full,GPU,image,leftShoulder,${changed.degrees},available`)
+    expect(csv.split('\n').filter((row) => row.startsWith('measurement,T001,B01,V001,105,2,'))).toHaveLength(6)
+  })
+
+  it('clears annotations on method changes and draws fresh World results with Lite image anchors', async () => {
+    await start(camera(new Track()))
+    app.tick(1)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(
+      landmarks, measureJointAngles({ landmarks, worldLandmarks: undefined }, 'image', 640, 480),
+      'image',
+    )
+    app.find('select', 'measurementMethod').props.onChange!({ target: { value: 'world' } })
+    expect(mocks.clearAngles).toHaveBeenCalledOnce()
+    expect(mocks.renderSkeleton).toHaveBeenCalledTimes(1)
+
+    mocks.acquire.mockReturnValueOnce({
+      ready: Promise.resolve('CPU'),
+      getLandmarker: () => ({ detectForVideo }),
+      release: vi.fn(),
+    })
+    app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } })
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+    app.render()
+    await Promise.resolve()
+    expect(app.render()).toContain('Model ready (CPU) · Lite')
+
+    const world = landmarks.map((point, index) => ({ ...point, z: index === 13 ? 0.5 : 0 }))
+    const expected = measureJointAngles({ landmarks, worldLandmarks: world }, 'world', 640, 480)
+    detectForVideo.mockReturnValueOnce({ landmarks: [landmarks], worldLandmarks: [world] })
+    app.tick(2)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expected, 'world')
+    expect(expected[0]).not.toEqual(
+      measureJointAngles({ landmarks, worldLandmarks: world }, 'image', 640, 480)[0],
+    )
+
+    detectForVideo.mockReturnValueOnce({ landmarks: [], worldLandmarks: [] })
+    app.tick(3)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+    detectForVideo.mockReturnValueOnce({ landmarks: [landmarks], worldLandmarks: [world] })
+    app.tick(4)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expected, 'world')
+    app.find('select', 'measurementMethod').props.onChange!({ target: { value: 'image' } })
+    expect(mocks.clearAngles).toHaveBeenCalledTimes(2)
+    app.tick(5)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(
+      landmarks, measureJointAngles({ landmarks, worldLandmarks: undefined }, 'image', 640, 480), 'image',
+    )
+    click('Stop Camera')
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+    expect(detectForVideo).toHaveBeenCalledTimes(5)
   })
 
   it('clears active trial timers and rejects pending camera callbacks on unmount', async () => {
@@ -291,7 +538,7 @@ describe('App camera lifecycle', () => {
     expect(app.render()).toContain('Mean latency5.00 ms')
     expect(app.render()).toContain('Minimum landmark visibility 1.00')
     expect(app.render()).toContain('°')
-    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expect.any(Array), 'image')
 
     first.disconnect()
     expect(app.render()).toContain('Camera is live.')
@@ -308,7 +555,7 @@ describe('App camera lifecycle', () => {
     expect(disconnected).not.toContain('°')
     expect(app.video.srcObject).toBeNull()
     expect(app.video.cancelVideoFrameCallback).toHaveBeenCalledOnce()
-    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(undefined)
+    expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
     for (const track of [first, last]) {
       expect(track.stop).toHaveBeenCalledOnce()
       expect(track.removeEventListener).toHaveBeenCalledWith('ended', track.addEventListener.mock.calls[0][1])
@@ -331,7 +578,7 @@ describe('App camera lifecycle', () => {
       getLandmarker: () => ({ detectForVideo }),
       release: vi.fn(),
     })
-    app.find('select').props.onChange!({ target: { value: 'lite' } })
+    app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } })
     expect(app.render()).toContain('Loading model')
     expect(mocks.acquire).toHaveBeenLastCalledWith('lite')
     expect(track.addEventListener).toHaveBeenCalledOnce()
@@ -351,7 +598,7 @@ describe('App camera lifecycle', () => {
     const oldTrack = new Track()
     await start(camera(oldTrack))
     const [, staleListener] = oldTrack.addEventListener.mock.calls[0]
-    app.find('button', 'Stop Camera').props.onClick!()
+    click('Stop Camera')
     expect(app.render()).toContain('Camera is off.')
     expect(oldTrack.removeEventListener).toHaveBeenCalledWith('ended', staleListener)
     expect(oldTrack.stop).toHaveBeenCalledOnce()

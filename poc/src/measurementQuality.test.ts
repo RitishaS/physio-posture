@@ -3,6 +3,28 @@ import { evaluateMeasurementQuality } from './measurementQuality'
 
 const inside = Object.freeze({ x: 0.5, y: 0.5, visibility: 0.9 })
 
+describe('Two-landmark reference quality', () => {
+  it('uses the same inclusive visibility and coordinate bounds as a joint measurement', () => {
+    expect(evaluateMeasurementQuality([
+      { x: 0, y: 1, visibility: 0.70 }, { x: 1, y: 0, visibility: 0.8 },
+    ])).toEqual({ status: 'passed', minimumVisibility: 0.70 })
+  })
+
+  it.each([
+    [undefined, 'missing-image-landmark'],
+    [{ ...inside, x: undefined }, 'missing-image-coordinate'],
+    [{ ...inside, y: NaN }, 'non-finite-image-coordinate'],
+    [{ ...inside, x: 1.01 }, 'image-landmark-out-of-frame'],
+    [{ ...inside, visibility: undefined }, 'missing-visibility'],
+    [{ ...inside, visibility: Infinity }, 'non-finite-visibility'],
+    [{ ...inside, visibility: 1.01 }, 'visibility-out-of-range'],
+    [{ ...inside, visibility: 0.69 }, 'visibility-below-threshold'],
+  ] as const)('rejects invalid landmark %j in either position', (invalid, reason) => {
+    expect(evaluateMeasurementQuality([inside, invalid])).toMatchObject({ status: 'failed', reason })
+    expect(evaluateMeasurementQuality([invalid, inside])).toMatchObject({ status: 'failed', reason })
+  })
+})
+
 describe('Per-joint landmark quality', () => {
   it('uses the minimum of all three visibility values and accepts the inclusive threshold and image boundaries', () => {
     const landmarks = Object.freeze([

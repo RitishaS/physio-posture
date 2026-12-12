@@ -1,8 +1,24 @@
 import { PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision'
+import { jointAngleLandmarkIndices } from './jointAngles'
+import { measuredJoints } from './jointMeasurements'
+import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
+import { getPostureLandmarks, measurePostureDeviations } from './postureDeviation'
+import type { PostureDeviation } from './postureDeviation'
+import { getVisualizationPolicy } from './postureVisualization'
+import type { VisualizationMode, VisualizationView } from './postureVisualization'
 
 type Landmarks = readonly (Readonly<NormalizedLandmark> | undefined)[]
 type ImagePoint = Pick<NormalizedLandmark, 'x' | 'y'>
+type JointMeasurements = Readonly<ReturnType<typeof measureJointAngles>>
+type LabelBox = { x: number; y: number; width: number; height: number }
+type DeviationAnnotation = PostureDeviation & { label: string }
+const deviationLabels = {
+  shoulder: 'Shoulder alignment tilt',
+  hip: 'Hip alignment tilt',
+  trunk: 'Trunk inclination',
+} as const
+const angleColor = '#ff795e'
 
 interface SkeletonOptions {
   // Provisional drawing filter only. This value has no clinical validation.
@@ -46,12 +62,193 @@ function containedVideoRect(width: number, height: number, videoWidth: number, v
   }
 }
 
+function drawReferenceLines(
+  context: CanvasRenderingContext2D,
+  rect: NonNullable<ReturnType<typeof containedVideoRect>>,
+  hipVertical: ImagePoint | undefined,
+  hipHorizontal: ImagePoint | undefined,
+  shoulderHorizontal: ImagePoint | undefined,
+) {
+  if (!hipVertical && !hipHorizontal && !shoulderHorizontal) return
+
+  context.save()
+  try {
+    context.strokeStyle = '#a3a3a3'
+    context.lineWidth = 1.5
+    context.setLineDash([6, 4])
+    context.beginPath()
+    if (hipVertical) {
+      const { x } = hipVertical
+      context.moveTo(x, rect.y)
+      context.lineTo(x, rect.y + rect.height)
+    }
+    if (hipHorizontal) {
+      const { y } = hipHorizontal
+      context.moveTo(rect.x, y)
+      context.lineTo(rect.x + rect.width, y)
+    }
+    if (shoulderHorizontal) {
+      const { y } = shoulderHorizontal
+      context.moveTo(rect.x, y)
+      context.lineTo(rect.x + rect.width, y)
+    }
+    context.stroke()
+  } finally {
+    context.restore()
+  }
+}
+
+function drawDeviations(context: CanvasRenderingContext2D, deviations: DeviationAnnotation[], maxRadius: number) {
+  context.strokeStyle = angleColor
+  // A narrower stroke leaves the underlying skeleton visible along shared segments.
+  context.lineWidth = 1
+  context.beginPath()
+  for (const { start, end, anchor, axis, degrees } of deviations) {
+    context.moveTo(start.x, start.y)
+    context.lineTo(end.x, end.y)
+
+    const dx = end.x - anchor.x
+    const dy = end.y - anchor.y
+    const radius = Math.min(maxRadius, Math.hypot(dx, dy) * 0.55)
+    if (degrees === 0 || radius < 3) continue
+
+    // Select the axis ray facing the endpoint. A perpendicular segment is
+    // equally close to either ray, so use the positive direction in that case.
+    const horizontal = axis === 'horizontal'
+    const axisX = horizontal ? (dx < 0 ? -1 : 1) : 0
+    const axisY = horizontal ? 0 : (dy < 0 ? -1 : 1)
+    const counterclockwise = axisX * dy - axisY * dx < 0
+    const bearing = Math.atan2(axisY, axisX)
+    const sweep = degrees * Math.PI / 180 * (counterclockwise ? -1 : 1)
+    context.moveTo(anchor.x + axisX * radius, anchor.y + axisY * radius)
+    context.arc(anchor.x, anchor.y, radius, bearing, bearing + sweep, counterclockwise)
+  }
+  context.stroke()
+}
+
+function drawAngleArcs(
+  context: CanvasRenderingContext2D,
+  points: readonly (ImagePoint | undefined)[],
+  measurements: JointMeasurements,
+  visibleJoints: ReturnType<typeof getVisualizationPolicy>['joints'],
+  maxRadius: number,
+  mirrored: boolean,
+) {
+  let hasArc = false
+  context.beginPath()
+  measuredJoints.forEach(({ key }, index) => {
+    if (!visibleJoints.includes(key)) return
+    const measurement = measurements[index]
+    if (measurement?.status !== 'available' || measurement.quality.status !== 'passed' ||
+      !Number.isFinite(measurement.degrees) || measurement.degrees <= 0) return
+
+    const [a, b, c] = jointAngleLandmarkIndices[key]
+    const from = points[a]
+    const vertex = points[b]
+    const to = points[c]
+    if (!from || !vertex || !to) return
+
+    const fromX = from.x - vertex.x
+    const fromY = from.y - vertex.y
+    const toX = to.x - vertex.x
+    const toY = to.y - vertex.y
+    const radius = Math.min(maxRadius, 0.3 * Math.min(Math.hypot(fromX, fromY), Math.hypot(toX, toY)))
+    if (!Number.isFinite(radius) || radius < 3) return
+
+    const start = Math.atan2(fromY, fromX)
+    let sweep = Math.atan2(toY, toX) - start
+    if (sweep > Math.PI) sweep -= 2 * Math.PI
+    if (sweep < -Math.PI) sweep += 2 * Math.PI
+    if (Math.abs(sweep) < 1e-6) return
+    // Opposite rays have two equal sweeps. Keep the chosen side when mirroring.
+    if (Math.abs(sweep) === Math.PI) sweep = mirrored ? -Math.PI : Math.PI
+
+    context.moveTo(vertex.x + radius * Math.cos(start), vertex.y + radius * Math.sin(start))
+    context.arc(vertex.x, vertex.y, radius, start, start + sweep, sweep < 0)
+    hasArc = true
+  })
+  if (hasArc) {
+    context.strokeStyle = angleColor
+    context.lineWidth = 2
+    context.stroke()
+  }
+}
+
+function drawAngleLabels(
+  context: CanvasRenderingContext2D,
+  points: readonly (ImagePoint | undefined)[],
+  measurements: JointMeasurements | undefined,
+  visibleJoints: ReturnType<typeof getVisualizationPolicy>['joints'],
+  deviations: DeviationAnnotation[],
+  width: number,
+  height: number,
+) {
+  const padding = 4
+  const gap = 6
+  const labelHeight = 20
+  if (height < labelHeight) return
+
+  const placed: LabelBox[] = []
+  context.save()
+  try {
+    context.font = '600 12px system-ui, sans-serif'
+    context.textAlign = 'left'
+    context.textBaseline = 'middle'
+    function drawLabel(point: ImagePoint, text: string, allowOverlap: boolean) {
+      const labelWidth = Math.ceil(context.measureText(text).width) + 2 * padding
+      if (labelWidth > width) return
+
+      const left = point.x - labelWidth - gap
+      const right = point.x + gap
+      const sides = point.x < width / 2 ? [left, right] : [right, left]
+      const offsets = [-labelHeight - gap, gap, labelHeight + gap, -2 * labelHeight - gap]
+      const candidates = offsets.flatMap((offset) => sides.map((x) => ({
+        x: Math.max(0, Math.min(x, width - labelWidth)),
+        y: Math.max(0, Math.min(point.y + offset, height - labelHeight)),
+        width: labelWidth,
+        height: labelHeight,
+      })))
+      const box = candidates.find((candidate) => placed.every((other) => (
+        candidate.x + candidate.width <= other.x || other.x + other.width <= candidate.x ||
+        candidate.y + candidate.height <= other.y || other.y + other.height <= candidate.y
+      ))) ?? (allowOverlap ? candidates[0] : undefined)
+      if (!box) return
+
+      context.fillStyle = 'rgba(18, 12, 12, 0.92)'
+      context.fillRect(box.x, box.y, box.width, box.height)
+      context.fillStyle = angleColor
+      context.fillText(text, box.x + padding, box.y + labelHeight / 2)
+      placed.push(box)
+    }
+
+    if (measurements) {
+      measuredJoints.forEach(({ key }, index) => {
+        if (!visibleJoints.includes(key)) return
+        const point = points[jointAngleLandmarkIndices[key][1]]
+        const measurement = measurements[index]
+        if (!point || measurement?.status !== 'available' || !Number.isFinite(measurement.degrees)) return
+        drawLabel(point, `${measurement.degrees.toFixed(1)}°`, true)
+      })
+    }
+    for (const { label, degrees, anchor } of deviations) {
+      drawLabel(anchor, `${label} ${degrees.toFixed(1)}°`, false)
+    }
+  } finally {
+    context.restore()
+  }
+}
+
 export function createSkeletonRenderer(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
   { visibilityThreshold = 0.5, mirrored = false }: SkeletonOptions = {},
 ) {
   let landmarks: Landmarks | undefined
+  let measurements: JointMeasurements | undefined
+  let measurementMethod: MeasurementMethod | undefined
+  let referenceLinesVisible = false
+  let deviationLinesVisible = false
+  let visualization = getVisualizationPolicy('general', '')
   let context: CanvasRenderingContext2D | undefined
   let disposed = false
   let failed = false
@@ -90,6 +287,26 @@ export function createSkeletonRenderer(
         return project(landmark)
       })
       const headToShoulder = getHeadToShoulderSegment(landmarks, visibilityThreshold)
+      const posture = visualization.deviations.length && (referenceLinesVisible || deviationLinesVisible)
+        ? getPostureLandmarks(landmarks)
+        : undefined
+      const deviations = deviationLinesVisible && posture
+        ? measurePostureDeviations(posture, video.videoWidth, video.videoHeight)
+        : undefined
+      const annotations: DeviationAnnotation[] = []
+      if (deviations) {
+        for (const key of visualization.deviations) {
+          const deviation = deviations[key]
+          if (!deviation) continue
+          annotations.push({
+            ...deviation,
+            label: deviationLabels[key],
+            start: project(deviation.start),
+            end: project(deviation.end),
+            anchor: project(deviation.anchor),
+          })
+        }
+      }
 
       context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0)
       context.save()
@@ -98,6 +315,17 @@ export function createSkeletonRenderer(
         context.beginPath()
         context.rect(rect.x, rect.y, rect.width, rect.height)
         context.clip()
+
+        if (posture) {
+          const hips = posture.hips && project(posture.hips.midpoint)
+          const shoulders = posture.shoulders && project(posture.shoulders.midpoint)
+          drawReferenceLines(
+            context, rect,
+            visualization.deviations.includes('trunk') && (referenceLinesVisible || deviations?.trunk) ? hips : undefined,
+            visualization.deviations.includes('hip') && (referenceLinesVisible || deviations?.hip) ? hips : undefined,
+            visualization.deviations.includes('shoulder') && (referenceLinesVisible || deviations?.shoulder) ? shoulders : undefined,
+          )
+        }
 
         context.strokeStyle = '#48f2db'
         context.lineWidth = 2
@@ -116,6 +344,9 @@ export function createSkeletonRenderer(
           context.lineTo(to.x, to.y)
         }
         context.stroke()
+        if (annotations.length) {
+          drawDeviations(context, annotations, Math.min(rect.width, rect.height) * 0.08)
+        }
 
         context.fillStyle = '#ffffff'
         context.beginPath()
@@ -125,21 +356,30 @@ export function createSkeletonRenderer(
           context.arc(point.x, point.y, 3, 0, 2 * Math.PI)
         }
         context.fill()
+        if (measurements && visualization.joints.length && measurementMethod === 'image') {
+          drawAngleArcs(context, points, measurements, visualization.joints, Math.min(rect.width, rect.height) * 0.08, mirrored)
+        }
       } finally {
         context.restore()
+      }
+      if ((measurements && visualization.joints.length) || annotations.length) {
+        drawAngleLabels(context, points, measurements, visualization.joints, annotations, width, height)
       }
     } catch {
       // Hide any partial drawing and leave detection and model cleanup running.
       failed = true
       landmarks = undefined
+      measurements = undefined
       context = undefined
       canvas.hidden = true
     }
   }
 
-  function render(nextLandmarks?: Landmarks) {
+  function render(nextLandmarks?: Landmarks, nextMeasurements?: JointMeasurements, nextMethod?: MeasurementMethod) {
     if (disposed || failed) return
     landmarks = nextLandmarks
+    measurements = nextMeasurements
+    measurementMethod = nextMethod
     redraw()
   }
 
@@ -170,6 +410,25 @@ export function createSkeletonRenderer(
 
   return {
     render,
+    setVisualization(mode: VisualizationMode, view: VisualizationView) {
+      const next = getVisualizationPolicy(mode, view)
+      if (next === visualization) return
+      visualization = next
+      redraw()
+    },
+    setReferenceLinesVisible(visible: boolean) {
+      if (visible === referenceLinesVisible) return
+      referenceLinesVisible = visible
+      redraw()
+    },
+    setDeviationLinesVisible(visible: boolean) {
+      if (visible === deviationLinesVisible) return
+      deviationLinesVisible = visible
+      redraw()
+    },
+    clearAngles() {
+      if (measurements) render(landmarks)
+    },
     dispose() {
       if (disposed) return
       render()

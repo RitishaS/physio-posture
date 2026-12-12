@@ -8,8 +8,10 @@ import {
 } from './jointMeasurements'
 import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
 import { defaultMeasurementVisibility } from './measurementQuality'
-import { cameraViews, createTrialRecorder, downloadTrialCsv, movementCases, testIds } from './trialRecorder'
+import { cameraViews, createTrialRecorder, downloadTrialCsv, movementCases, testIds, validateTrialMetadata } from './trialRecorder'
 import type { TrialMetadata } from './trialRecorder'
+import { getVisualizationPolicy, visualizationModes, visualizationViews } from './postureVisualization'
+import type { VisualizationMode, VisualizationView } from './postureVisualization'
 import './App.css'
 
 type ModelState =
@@ -109,7 +111,13 @@ function App() {
   const modelLeaseRef = useRef<ReturnType<typeof modelSession.acquire> | null>(null)
   const [poseDetection] = useState(createPoseDetection)
   const [diagnostics, setDiagnostics] = useState(idlePoseDiagnostics)
+  const [visualization, setVisualization] = useState<{ mode: VisualizationMode; view: VisualizationView }>({
+    mode: 'general', view: '',
+  })
+  const [referenceLinesVisible, setReferenceLinesVisible] = useState(false)
+  const [deviationLinesVisible, setDeviationLinesVisible] = useState(false)
   const [measurementMethod, setMeasurementMethod] = useState<MeasurementMethod>(defaultMeasurementMethod)
+  const measurementMethodRef = useRef<MeasurementMethod>(defaultMeasurementMethod)
   const [measurements, setMeasurements] = useState<Readonly<ReturnType<typeof measureJointAngles>>>()
   const [measurementStream] = useState(() => createJointMeasurementStream(setMeasurements))
   const [trialMetadata, setTrialMetadata] = useState(emptyTrialMetadata)
@@ -194,12 +202,16 @@ function App() {
       getLandmarker: lease.getLandmarker,
       isCameraActive,
       onDiagnostics: setDiagnostics,
-      onLandmarks: rendererRef.current?.render,
-      onPose: (pose) => { if (!pose) measurementStream.clear() },
+      onPose: (pose) => {
+        if (pose) return
+        rendererRef.current?.render()
+        measurementStream.clear()
+      },
       onInferenceStart: () => {
         const token = recorder.activeToken()
         return (pose, completedAt, duration) => {
           const fresh = pose && measurementStream.acceptPose(pose, video.videoWidth, video.videoHeight)
+          if (pose) rendererRef.current?.render(pose.landmarks, fresh, measurementMethodRef.current)
           if (token) recorder.record(token, completedAt, duration, fresh)
         }
       },
@@ -316,7 +328,14 @@ function App() {
     if (next === measurementMethod) return
     stopTrial('configuration_changed')
     measurementStream.selectMethod(next)
+    measurementMethodRef.current = next
+    rendererRef.current?.clearAngles()
     setMeasurementMethod(next)
+  }
+
+  function changeVisualization(mode: VisualizationMode, view: VisualizationView) {
+    setVisualization({ mode, view })
+    rendererRef.current?.setVisualization(mode, view)
   }
 
   function changePoseModel(variant: string) {
@@ -331,15 +350,42 @@ function App() {
     setModelSelection({ variant })
   }
 
-  function startTrial() {
+  function getRecordingReadiness() {
+    const currentTrial = recorder.snapshot()
+    if (currentTrial.status === 'recording') return { blocker: 'Recording is already in progress.' }
+    if (currentTrial.status === 'stopped') return { blocker: 'Clear the current trial before starting another.' }
+    if (status !== 'live') return { blocker: cameraStatus[status] }
+
     const stream = cameraRef.current?.stream
-    const cameraActive = status === 'live' && !!stream && videoRef.current?.srcObject === stream
-      && stream.getVideoTracks().some((track) => track.readyState === 'live')
-    const configuration = model.status === 'Model ready' && modelLeaseRef.current?.getLandmarker()
-      ? { model: modelSelection.variant, delegate: model.delegate, method: measurementMethod }
-      : undefined
-    setTrialError(recorder.start(trialMetadata, configuration, cameraActive) ?? '')
+    if (!stream || videoRef.current?.srcObject !== stream) {
+      return { blocker: 'The camera stream is disconnected. Restart the camera to try again.' }
+    }
+    if (!stream.getVideoTracks().some((track) => track.readyState === 'live')) {
+      return { blocker: 'The camera has no live video track. Restart the camera to try again.' }
+    }
+    if (model.status !== 'Model ready') return { blocker: `Pose model: ${model.status}.` }
+    if (!modelLeaseRef.current?.getLandmarker()) return { blocker: 'The pose landmarker is unavailable.' }
+    if (model.delegate !== 'GPU' && model.delegate !== 'CPU') {
+      return { blocker: 'The pose model delegate is unavailable.' }
+    }
+    if (diagnostics.status === 'failed') return { blocker: detectionStatus.failed }
+
+    const metadataError = validateTrialMetadata(trialMetadata)
+    if (metadataError) return { blocker: metadataError }
+    return { configuration: { model: modelSelection.variant, delegate: model.delegate, method: measurementMethod } }
+  }
+
+  function startTrial() {
+    const readiness = getRecordingReadiness()
+    setTrialError(readiness.configuration
+      ? recorder.start(trialMetadata, readiness.configuration, true) ?? ''
+      : readiness.blocker)
     refreshTrial()
+  }
+
+  function updateTrialMetadata(key: keyof TrialMetadata, value: string) {
+    setTrialMetadata((metadata) => ({ ...metadata, [key]: value }))
+    setTrialError('')
   }
 
   function clearTrial() {
@@ -358,6 +404,12 @@ function App() {
   const waitingForMeasurement = model.status === 'Model ready'
     ? waitingForAngleReasons[diagnostics.status]
     : 'Pose model unavailable'
+  const recordingBlocker = getRecordingReadiness().blocker
+  const { mode, view } = visualization
+  const { joints: visibleJoints } = getVisualizationPolicy(mode, view)
+  const viewMismatch = mode !== 'general' && view && trialMetadata.cameraView && view !== trialMetadata.cameraView
+  const trialViewLabel = visualizationViews.find(({ value }) => value === trialMetadata.cameraView)?.label
+    ?? trialMetadata.cameraView.replaceAll('_', ' ')
 
   return (
     <main className="camera-page">
@@ -379,9 +431,74 @@ function App() {
 
       <p className="camera-status" role="status">{cameraStatus[status]}</p>
       {error && <p className="camera-error" role="alert">{error}</p>}
+      <fieldset className="posture-visualization" aria-describedby="visualization-description">
+        <legend>Live visualization</legend>
+        <label>
+          Visualization mode
+          <select name="visualizationMode" value={mode} onChange={(event) => {
+            const next = visualizationModes.find(({ value }) => value === event.target.value)
+            if (next && next.value !== mode) changeVisualization(next.value, '')
+          }}>
+            {visualizationModes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        {mode !== 'general' && (
+          <label>
+            Visualization camera view
+            <select name="visualizationView" value={view} onChange={(event) => {
+              const next = visualizationViews.find(({ value }) => value === event.target.value)
+              changeVisualization(mode, next?.value ?? '')
+            }}>
+              <option value="">Choose a camera view</option>
+              {visualizationViews.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        )}
+        <p id="visualization-description">
+          Standing and Sitting are manually selected, experimental displays. They provide no automatic posture
+          recognition or clinical assessment.
+        </p>
+        {mode !== 'general' && !view && <p role="status">Select a visualization camera view to show measurements.</p>}
+      </fieldset>
+      <label>
+        <input
+          type="checkbox"
+          name="referenceLines"
+          checked={referenceLinesVisible}
+          aria-describedby="reference-lines-description"
+          onChange={(event) => {
+            const visible = event.target.checked
+            setReferenceLinesVisible(visible)
+            rendererRef.current?.setReferenceLinesVisible(visible)
+          }}
+        />
+        Reference Lines
+      </label>
+      <p id="reference-lines-description">
+        Experimental image-axis guides for standing and sitting. Camera tilt changes how these guides relate to gravity.
+        Clinical ideal posture requires a separate, clinician-approved reference.
+      </p>
+      <label>
+        <input
+          type="checkbox"
+          name="deviationLines"
+          checked={deviationLinesVisible}
+          aria-describedby="deviation-lines-description"
+          onChange={(event) => {
+            const visible = event.target.checked
+            setDeviationLinesVisible(visible)
+            rendererRef.current?.setDeviationLinesVisible(visible)
+          }}
+        />
+        Deviation Lines
+      </label>
+      <p id="deviation-lines-description">
+        Experimental 2D image-plane angles. Camera tilt, perspective, and body rotation affect these values.
+        Clinical validation is pending.
+      </p>
       <label className="pose-model-selector">
         Pose model
-        <select value={modelSelection.variant} onChange={(event) => changePoseModel(event.target.value)}>
+        <select name="poseModel" value={modelSelection.variant} onChange={(event) => changePoseModel(event.target.value)}>
           <option value="full">{poseModels.full.label}</option>
           <option value="lite">{poseModels.lite.label}</option>
         </select>
@@ -407,15 +524,26 @@ function App() {
       <section className="trial-recording" aria-labelledby="trial-recording-heading">
         <h2 id="trial-recording-heading">Trial recording</h2>
         <p>Use assigned pseudonymous codes. Movement and view codes are provisional testing metadata.</p>
+        <p>The CSV uses the trial camera view and records all six joint measurements regardless of overlay visibility.</p>
+        {viewMismatch && (
+          <p id="trial-view-mismatch" role="status">
+            Visualization view ({visualizationViews.find(({ value }) => value === view)?.label}) differs from trial
+            camera view ({trialViewLabel}).
+          </p>
+        )}
         <fieldset disabled={trial.status !== 'idle'} className="trial-metadata">
           <legend>Trial metadata</legend>
           <label>Trial ID
             <input name="trialId" value={trialMetadata.trialId} placeholder="T001" maxLength={11}
-              onChange={(event) => setTrialMetadata({ ...trialMetadata, trialId: event.target.value })} />
+              aria-describedby="trial-id-format"
+              onChange={(event) => updateTrialMetadata('trialId', event.target.value)} />
+            <small id="trial-id-format">T followed by 3 to 10 digits, for example T001.</small>
           </label>
           <label>Volunteer code
             <input name="volunteerCode" value={trialMetadata.volunteerCode} placeholder="V001" maxLength={11}
-              onChange={(event) => setTrialMetadata({ ...trialMetadata, volunteerCode: event.target.value })} />
+              aria-describedby="volunteer-code-format"
+              onChange={(event) => updateTrialMetadata('volunteerCode', event.target.value)} />
+            <small id="volunteer-code-format">V followed by 3 to 10 digits, for example V001.</small>
           </label>
           {([
             ['testId', 'Test ID', testIds],
@@ -424,7 +552,7 @@ function App() {
           ] as const).map(([key, label, options]) => (
             <label key={key}>{label}
               <select name={key} value={trialMetadata[key]}
-                onChange={(event) => setTrialMetadata({ ...trialMetadata, [key]: event.target.value })}>
+                onChange={(event) => updateTrialMetadata(key, event.target.value)}>
                 <option value="">Select</option>
                 {options.map((code) => <option key={code} value={code}>{code.replaceAll('_', ' ')}</option>)}
               </select>
@@ -433,15 +561,15 @@ function App() {
         </fieldset>
         <div className="camera-controls">
           <button type="button" onClick={startTrial}
-            disabled={trial.status !== 'idle' || status !== 'live' || model.status !== 'Model ready'
-              || diagnostics.status === 'failed'}>Start Recording</button>
+            aria-describedby="trial-recording-status" disabled={Boolean(recordingBlocker)}>Start Recording</button>
           <button type="button" onClick={() => stopTrial('manual')} disabled={!recording}>Stop Recording</button>
           <button type="button" onClick={exportTrial}
             disabled={trial.status !== 'stopped' || !trial.frameCount}>Export CSV</button>
           <button type="button" onClick={clearTrial} disabled={trial.status !== 'stopped'}>Clear Trial</button>
         </div>
         {trialError && <p className="camera-error" role="alert">{trialError}</p>}
-        <p role="status">{recording ? 'Recording' : trial.stopReason ? trialStopLabels[trial.stopReason] : 'Ready to record'}</p>
+        {trial.stopReason && <p>{trialStopLabels[trial.stopReason]}</p>}
+        <p id="trial-recording-status" role="status">{recordingBlocker ?? 'Ready to record'}</p>
         <dl className="inference-performance-grid">
           <div><dt>Elapsed duration</dt><dd>{(trial.elapsedMs / 1000).toFixed(1)} s</dd></div>
           <div><dt>Completed inferences</dt><dd>{trial.frameCount}</dd></div>
@@ -472,8 +600,15 @@ function App() {
             <option value="world">3D World</option>
           </select>
         </label>
-        <dl className="joint-measurements-grid">
+        {visibleJoints.length < measuredJoints.length && (
+          <p id="joint-visibility-description">
+            {visibleJoints.length ? 'Other joint angles are hidden in this visualization view.'
+              : 'Joint angles are hidden in this visualization view.'}
+          </p>
+        )}
+        {visibleJoints.length > 0 && <dl className="joint-measurements-grid">
           {measuredJoints.map(({ key, label }, index) => {
+            if (!visibleJoints.includes(key)) return null
             const measurement = measurements?.[index]
             const minimumVisibility = measurement?.quality.minimumVisibility
             return (
@@ -492,7 +627,7 @@ function App() {
               </div>
             )
           })}
-        </dl>
+        </dl>}
       </section>
     </main>
   )

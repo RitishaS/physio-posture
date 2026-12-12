@@ -28,9 +28,9 @@ function isUnitValue(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value >= 0 && value <= 1
 }
 
-/** Validate the three normalized landmarks that correspond to a joint's three points. */
+/** Validate the normalized landmarks required by a joint measurement or reference guide. */
 export function evaluateMeasurementQuality(
-  landmarks: readonly [Landmark, Landmark, Landmark],
+  landmarks: readonly [Landmark, Landmark] | readonly [Landmark, Landmark, Landmark],
   threshold = defaultMeasurementVisibility,
 ): MeasurementQuality {
   const visibility = landmarks.map((landmark) => landmark?.visibility)
