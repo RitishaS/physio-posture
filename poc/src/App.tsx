@@ -199,6 +199,7 @@ function App() {
     video.addEventListener('emptied', handleVideoEmptied)
     poseDetection.start({
       video,
+      tracks,
       getLandmarker: lease.getLandmarker,
       isCameraActive,
       onDiagnostics: setDiagnostics,
@@ -252,6 +253,7 @@ function App() {
     requestRef.current = request
     setStatus('starting')
 
+    let rollback: (() => void) | undefined
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -266,6 +268,7 @@ function App() {
         return
       }
 
+      rollback = () => stopTracks(stream)
       const tracks = stream.getVideoTracks()
       const camera = {
         stream,
@@ -289,11 +292,13 @@ function App() {
       }
 
       cameraRef.current = camera
+      rollback = camera.release
       tracks.forEach((track) => track.addEventListener('ended', handleTrackEnded))
       video.srcObject = stream
       setStatus('live')
       handleTrackEnded()
     } catch (cameraError) {
+      rollback?.()
       if (requestRef.current !== request || request.canceled) return
 
       setStatus('error')
@@ -414,24 +419,8 @@ function App() {
     <main className="camera-page">
       <h1>AI Physiotherapy — Proof of Concept</h1>
 
-      <div className="camera-preview">
-        <video ref={videoRef} autoPlay playsInline muted aria-label="Live camera preview" />
-        <canvas ref={canvasRef} aria-hidden="true" />
-      </div>
-
-      <div className="camera-controls">
-        <button type="button" onClick={startCamera} disabled={status !== 'off' && status !== 'error'}>
-          Start Camera
-        </button>
-        <button type="button" onClick={stopCamera} disabled={status !== 'starting' && status !== 'live'}>
-          Stop Camera
-        </button>
-      </div>
-
-      <p className="camera-status" role="status">{cameraStatus[status]}</p>
-      {error && <p className="camera-error" role="alert">{error}</p>}
       <fieldset className="posture-visualization" aria-describedby="visualization-description">
-        <legend>Live visualization</legend>
+        <legend>Live Visualization</legend>
         <label>
           Visualization mode
           <select name="visualizationMode" value={mode} onChange={(event) => {
@@ -453,49 +442,72 @@ function App() {
             </select>
           </label>
         )}
+        <label>
+          <input
+            type="checkbox"
+            name="referenceLines"
+            checked={referenceLinesVisible}
+            aria-describedby="reference-lines-description"
+            onChange={(event) => {
+              const visible = event.target.checked
+              setReferenceLinesVisible(visible)
+              rendererRef.current?.setReferenceLinesVisible(visible)
+            }}
+          />
+          Reference Lines
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            name="deviationLines"
+            checked={deviationLinesVisible}
+            aria-describedby="deviation-lines-description"
+            onChange={(event) => {
+              const visible = event.target.checked
+              setDeviationLinesVisible(visible)
+              rendererRef.current?.setDeviationLinesVisible(visible)
+            }}
+          />
+          Deviation Lines
+        </label>
+        {mode !== 'general' && !view && <p role="status">Select a visualization camera view to enable reference and deviation lines.</p>}
+      </fieldset>
+      <div className="preview-summary" role="status" id="active-visualization">
+        <strong>{visualizationModes.find(option => option.value === mode)?.label}</strong>
+        <span>{mode === 'general' ? 'All views' : visualizationViews.find(option => option.value === view)?.label ?? 'View required'}</span>
+      </div>
+      <div className="camera-preview">
+        <video ref={videoRef} autoPlay playsInline muted aria-label="Live camera preview" />
+        <canvas ref={canvasRef} aria-hidden="true" />
+      </div>
+
+      <div className="camera-controls">
+        <button type="button" onClick={startCamera} disabled={status !== 'off' && status !== 'error'}>
+          Start Camera
+        </button>
+        <button type="button" onClick={stopCamera} disabled={status !== 'starting' && status !== 'live'}>
+          Stop Camera
+        </button>
+      </div>
+
+      <p className="camera-status" role="status">{cameraStatus[status]}</p>
+      {error && <p className="camera-error" role="alert">{error}</p>}
+      <details className="overlay-help">
+        <summary>About the live overlay</summary>
         <p id="visualization-description">
           Standing and Sitting are manually selected, experimental displays. They provide no automatic posture
           recognition or clinical assessment.
         </p>
-        {mode !== 'general' && !view && <p role="status">Select a visualization camera view to enable reference and deviation lines.</p>}
-      </fieldset>
-      <label>
-        <input
-          type="checkbox"
-          name="referenceLines"
-          checked={referenceLinesVisible}
-          aria-describedby="reference-lines-description"
-          onChange={(event) => {
-            const visible = event.target.checked
-            setReferenceLinesVisible(visible)
-            rendererRef.current?.setReferenceLinesVisible(visible)
-          }}
-        />
-        Reference Lines
-      </label>
-      <p id="reference-lines-description">
-        Experimental image-axis guides for standing and sitting. Camera tilt changes how these guides relate to gravity.
-        Clinical ideal posture requires a separate, clinician-approved reference.
-      </p>
-      <label>
-        <input
-          type="checkbox"
-          name="deviationLines"
-          checked={deviationLinesVisible}
-          aria-describedby="deviation-lines-description"
-          onChange={(event) => {
-            const visible = event.target.checked
-            setDeviationLinesVisible(visible)
-            rendererRef.current?.setDeviationLinesVisible(visible)
-          }}
-        />
-        Deviation Lines
-      </label>
-      <p id="deviation-lines-description">
-        {mode === 'general'
-          ? 'Experimental 2D image-plane angles. Camera tilt, perspective, and body rotation affect these values. Clinical validation is pending.'
-          : 'Red highlights detected alignment only. It does not indicate clinical risk.'}
-      </p>
+        <p id="reference-lines-description">
+          Experimental image-axis guides for standing and sitting. Camera tilt changes how these guides relate to gravity.
+          Clinical ideal posture requires a separate, clinician-approved reference.
+        </p>
+        <p id="deviation-lines-description">
+          {mode === 'general'
+            ? 'Experimental 2D image-plane angles. Camera tilt, perspective, and body rotation affect these values. Clinical validation is pending.'
+            : 'Red highlights detected alignment only. It does not indicate clinical risk.'}
+        </p>
+      </details>
       <label className="pose-model-selector">
         Pose model
         <select name="poseModel" value={modelSelection.variant} onChange={(event) => changePoseModel(event.target.value)}>
@@ -522,7 +534,8 @@ function App() {
         </p>
       </section>
       <section className="trial-recording" aria-labelledby="trial-recording-heading">
-        <h2 id="trial-recording-heading">Trial recording</h2>
+        <h2 id="trial-recording-heading">Trial Recording Configuration</h2>
+        <p>Trial metadata does not change the live skeleton. Use Live Visualization above the preview to change its appearance.</p>
         <p>Use assigned pseudonymous codes. Movement and view codes are provisional testing metadata.</p>
         <p>The CSV uses the trial camera view and records all six joint measurements regardless of overlay visibility.</p>
         {viewMismatch && (

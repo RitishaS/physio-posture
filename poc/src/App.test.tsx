@@ -67,6 +67,12 @@ function content(value: unknown): string {
 }
 
 class Track extends EventTarget {
+  muted = false
+  setMuted(value: boolean) {
+    this.muted = value
+    this.dispatchEvent(new Event(value ? 'mute' : 'unmute'))
+  }
+
   readyState: MediaStreamTrackState = 'live'
   addEventListener = vi.fn(super.addEventListener.bind(this))
   removeEventListener = vi.fn(super.removeEventListener.bind(this))
@@ -221,6 +227,18 @@ describe('App camera lifecycle', () => {
     app.find('select', control).props.onChange!({ target: { value } })
     return app.render()
   }
+
+  it('keeps the preview summary independent of trial metadata', () => {
+    const summary = () => content(app.find('div', 'active-visualization'))
+    expect(summary()).toBe('General MovementAll views')
+    expect(app.render()).toContain('Trial metadata does not change the live skeleton.')
+    selectVisualization('visualizationMode', 'standing')
+    expect(summary()).toBe('Standing PostureView required')
+    selectVisualization('visualizationView', 'rear')
+    fillTrialMetadata()
+    expect(summary()).toBe('Standing PostureBack')
+    expect(mocks.setVisualization).toHaveBeenCalledTimes(2)
+  })
 
   it('requires a fresh manual selection for each posture mode and hides the entire angle panel in static modes', async () => {
     expect(app.find('select', 'visualizationMode').props.value).toBe('general')
@@ -511,6 +529,103 @@ describe('App camera lifecycle', () => {
     expect(detectForVideo).toHaveBeenCalledTimes(5)
   })
 
+  it.each(['listener', 'attachment'])('rolls back a failed %s and permits restart', async failure => {
+    const first = new Track()
+    const second = new Track()
+    const stream = camera(first, second)
+    if (failure === 'listener') {
+      second.addEventListener.mockImplementationOnce(() => { throw new Error('listener failed') })
+    } else {
+      let source: unknown = null
+      Object.defineProperty(app.video, 'srcObject', {
+        get: () => source,
+        set(value) {
+          source = value
+          if (value === stream) throw new Error('attachment failed')
+        },
+      })
+    }
+    getUserMedia.mockResolvedValueOnce(stream)
+    await click('Start Camera')
+    app.render()
+    expect(app.video.srcObject).toBeNull()
+    for (const track of [first, second]) {
+      expect(track.stop).toHaveBeenCalledOnce()
+      expect(track.removeEventListener).toHaveBeenCalledWith('ended', track.addEventListener.mock.calls[0][1])
+    }
+    await start(camera(new Track()))
+    first.disconnect()
+    app.tick(1)
+    expect(app.render()).toContain('Landmarks: 33')
+  })
+
+  it('resumes on the remaining live track when a muted track ends', async () => {
+    const track = new Track()
+    await start(camera(track, new Track()))
+    app.tick(1)
+    track.setMuted(true)
+    expect(app.pendingFrame()).toBeUndefined()
+    track.disconnect()
+    app.tick(2)
+    expect(app.render()).toContain('Landmarks: 33')
+  })
+
+  it('waits for an initially muted track and removes interruption listeners on stop', async () => {
+    const track = new Track()
+    track.muted = true
+    await start(camera(track))
+    expect(app.pendingFrame()).toBeUndefined()
+    track.setMuted(false)
+    app.tick(1)
+    expect(detectForVideo).toHaveBeenCalledOnce()
+    click('Stop Camera')
+    for (const [event, listener] of track.addEventListener.mock.calls) {
+      expect(track.removeEventListener).toHaveBeenCalledWith(event, listener)
+    }
+    track.setMuted(true)
+    track.setMuted(false)
+    expect(app.pendingFrame()).toBeUndefined()
+  })
+
+  it.each(['mute', 'stall'])('clears display on %s without inventing rows or extending the trial', async interruption => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      const track = new Track()
+      await start(camera(track))
+      startRecording()
+      app.tick(1)
+      expect(app.render()).toContain('Recorded rows7')
+      const stale = app.pendingFrame()
+      if (interruption === 'mute') track.setMuted(true)
+      now = 1505
+      vi.advanceTimersByTime(1500)
+      expect(app.render()).toContain('Landmarks: 0')
+      expect(app.render()).not.toContain('Minimum landmark visibility')
+      expect(app.render()).toContain('Recorded rows7')
+      expect(app.find('button', 'Stop Recording').props.disabled).toBe(false)
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+      selectVisualization('visualizationMode', 'standing')
+      selectVisualization('visualizationView', 'front')
+      toggleReferenceLines(true)
+      track.setMuted(false)
+      stale(0, { presentedFrames: 2 } as VideoFrameCallbackMetadata)
+      app.tick(1)
+      expect(detectForVideo).toHaveBeenCalledOnce()
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith()
+      app.tick(3)
+      expect(app.render()).toContain('Recorded rows14')
+      expect(mocks.renderSkeleton).toHaveBeenLastCalledWith(landmarks, expect.any(Array), 'image')
+      track.setMuted(true)
+      now = 180000
+      vi.advanceTimersByTime(178500)
+      expect(app.render()).toContain('Duration limit reached')
+      expect(app.render()).toContain('Recorded rows15')
+    } finally {
+      app.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('clears active trial timers and rejects pending camera callbacks on unmount', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     try {
@@ -581,8 +696,10 @@ describe('App camera lifecycle', () => {
     app.find('select', 'poseModel').props.onChange!({ target: { value: 'lite' } })
     expect(app.render()).toContain('Loading model')
     expect(mocks.acquire).toHaveBeenLastCalledWith('lite')
-    expect(track.addEventListener).toHaveBeenCalledOnce()
-    expect(track.removeEventListener).not.toHaveBeenCalled()
+    for (const [event, listener] of track.addEventListener.mock.calls) {
+      if (listener === track.addEventListener.mock.calls[0][1]) expect(track.removeEventListener).not.toHaveBeenCalledWith(event, listener)
+      else expect(track.removeEventListener).toHaveBeenCalledWith(event, listener)
+    }
 
     track.disconnect()
     expect(app.render()).toContain('The camera disconnected.')

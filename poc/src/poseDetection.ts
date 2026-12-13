@@ -21,6 +21,8 @@ export const idlePoseDiagnostics: PoseDiagnostics = {
 
 const lastTimestampByModel = new WeakMap<Detector, number>()
 const diagnosticIntervalMs = 500
+// Provisional frame-delivery timeout, not a clinical threshold.
+const frameStallMs = 1500
 
 export interface DetectedPose {
   landmarks: PoseLandmarkerResult['landmarks'][number]
@@ -29,6 +31,7 @@ export interface DetectedPose {
 
 interface DetectionSource {
   video: HTMLVideoElement
+  tracks?: readonly MediaStreamTrack[]
   getLandmarker: () => Detector | undefined
   isCameraActive: () => boolean
   onDiagnostics: (diagnostics: PoseDiagnostics) => void
@@ -50,7 +53,7 @@ export function createPoseDetection() {
   }
 
   function start({
-    video, getLandmarker, isCameraActive, onDiagnostics, onLandmarks, onPose, onInferenceStart, onInterrupted,
+    video, tracks = [], getLandmarker, isCameraActive, onDiagnostics, onLandmarks, onPose, onInferenceStart, onInterrupted,
   }: DetectionSource) {
     if (cancelLoop || !getLandmarker() || !isCameraActive()) return
 
@@ -63,8 +66,25 @@ export function createPoseDetection() {
     let fps = 0
     const inference = createInferencePerformance()
 
-    const cancelThisLoop = () => {
+    let watchdog: ReturnType<typeof setTimeout> | undefined
+    const hasMutedTrack = () => tracks.some(track => track.readyState === 'live' && track.muted)
+    let muted = hasMutedTrack()
+    let generation = 0
+
+    function invalidatePending() {
+      generation++
+      clearTimeout(watchdog)
       cancelFrame?.()
+      cancelFrame = undefined
+    }
+
+    const cancelThisLoop = () => {
+      invalidatePending()
+      for (const track of tracks) {
+        track.removeEventListener('ended', updateMute)
+        track.removeEventListener('mute', updateMute)
+        track.removeEventListener('unmute', updateMute)
+      }
       inference.reset()
       publishPose()
     }
@@ -75,23 +95,54 @@ export function createPoseDetection() {
       onPose?.(pose)
     }
 
-    function scheduleFrame() {
+    function waitForVideo() {
+      invalidatePending()
+      latestPose = undefined
+      if (diagnosticsStatus === 'waiting') return
+      diagnosticsStatus = 'waiting'
+      fps = 0
+      completedCalls = 0
+      fpsWindowStart = undefined
+      inference.reset()
+      publishPose()
+      onDiagnostics({ ...idlePoseDiagnostics, status: 'waiting' })
+    }
+
+    function fallbackFrame() {
+      const quality = video.getVideoPlaybackQuality?.()
+      const presented = quality && quality.totalVideoFrames - quality.droppedVideoFrames
+      return presented || `time:${video.currentTime}`
+    }
+
+    function updateMute() {
       if (cancelLoop !== cancelThisLoop) return
+      const next = hasMutedTrack()
+      if (next === muted) return
+      muted = next
+      if (muted) waitForVideo()
+      else {
+        // Animation callbacks can repeat the frame already visible on unmute.
+        if (typeof video.requestVideoFrameCallback !== 'function') previousFrame = fallbackFrame()
+        scheduleFrame()
+      }
+    }
+
+    function scheduleFrame() {
+      if (cancelLoop !== cancelThisLoop || muted || cancelFrame) return
+      const scheduled = generation
       if (typeof video.requestVideoFrameCallback === 'function') {
-        const id = video.requestVideoFrameCallback((_, metadata) => processFrame(metadata.presentedFrames))
+        const id = video.requestVideoFrameCallback((_, metadata) => processFrame(metadata.presentedFrames, scheduled))
         cancelFrame = () => video.cancelVideoFrameCallback(id)
       } else {
         const id = requestAnimationFrame(() => {
-          const quality = video.getVideoPlaybackQuality?.()
-          const presented = quality && quality.totalVideoFrames - quality.droppedVideoFrames
-          processFrame(presented || `time:${video.currentTime}`)
+          processFrame(fallbackFrame(), scheduled)
         })
         cancelFrame = () => cancelAnimationFrame(id)
       }
     }
 
-    function processFrame(frame: number | string) {
-      if (cancelLoop !== cancelThisLoop) return
+    function processFrame(frame: number | string, scheduled: number) {
+      if (cancelLoop !== cancelThisLoop || scheduled !== generation) return
       cancelFrame = undefined
       const model = getLandmarker()
       const cameraActive = isCameraActive()
@@ -102,18 +153,14 @@ export function createPoseDetection() {
         return
       }
 
+      if (hasMutedTrack()) {
+        updateMute()
+        return
+      }
+
       // HAVE_CURRENT_DATA is the minimum needed to read the current frame.
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-        if (latestPose) publishPose()
-        latestPose = undefined
-        if (diagnosticsStatus !== 'waiting') {
-          diagnosticsStatus = 'waiting'
-          fps = 0
-          completedCalls = 0
-          fpsWindowStart = undefined
-          inference.reset()
-          onDiagnostics({ ...idlePoseDiagnostics, status: 'waiting' })
-        }
+        waitForVideo()
       } else if (frame !== previousFrame) {
         previousFrame = frame
         const timestamp = Math.max(Math.floor(performance.now()), (lastTimestampByModel.get(model) ?? -1) + 1)
@@ -133,7 +180,16 @@ export function createPoseDetection() {
           onDiagnostics({ ...idlePoseDiagnostics, status: 'failed' })
           return
         }
-        if (cancelLoop !== cancelThisLoop) return
+        if (cancelLoop !== cancelThisLoop || scheduled !== generation) return
+        // Only completed, distinct frames refresh the deadline. A stall is
+        // a display invalidation, never a synthetic inference or trial stop.
+        clearTimeout(watchdog)
+        const deadline = ++generation
+        watchdog = setTimeout(() => {
+          if (cancelLoop !== cancelThisLoop || generation !== deadline) return
+          waitForVideo()
+          scheduleFrame()
+        }, frameStallMs)
         inference.recordCompleted(completedAt - startedAt)
 
         const landmarks = result.landmarks[0]
@@ -167,6 +223,11 @@ export function createPoseDetection() {
       scheduleFrame()
     }
 
+    for (const track of tracks) {
+      track.addEventListener('ended', updateMute)
+      track.addEventListener('mute', updateMute)
+      track.addEventListener('unmute', updateMute)
+    }
     onDiagnostics({ ...idlePoseDiagnostics, status: 'waiting' })
     scheduleFrame()
   }

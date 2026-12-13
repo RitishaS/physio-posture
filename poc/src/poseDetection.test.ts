@@ -1,6 +1,6 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { PoseLandmarkerResult } from '@mediapipe/tasks-vision'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createPoseDetection, idlePoseDiagnostics } from './poseDetection'
 import { createPoseLandmarkerSession } from './poseLandmarker'
 
@@ -11,6 +11,7 @@ vi.mock('@mediapipe/tasks-vision', () => ({
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -30,6 +31,7 @@ function poseResult(found = true, world = true): PoseLandmarkerResult {
 
 function setup() {
   const detection = createPoseDetection()
+  onTestFinished(() => detection.stop())
   const callbacks = new Map<number, (frame: number) => void>()
   let nextId = 0
   function enqueue(callback: (frame: number) => void) {
@@ -70,6 +72,85 @@ function setup() {
 }
 
 describe('Pose detection', () => {
+  it('expires only after 1500 ms without a distinct frame and waits for fresh inference', () => {
+    vi.useFakeTimers()
+    const s = setup()
+    const complete = vi.fn()
+    const onPose = vi.fn()
+    s.detection.start({ ...s.source, onPose, onInferenceStart: () => complete })
+    s.frame(1)
+    vi.advanceTimersByTime(1000)
+    s.frame(2)
+    vi.advanceTimersByTime(1499)
+    s.frame(2)
+    expect(s.detection.getLatestPose()).toBeDefined()
+    const stale = s.takeFrame()
+    vi.advanceTimersByTime(1)
+    expect(s.detection.getLatestPose()).toBeUndefined()
+    expect(s.onDiagnostics).toHaveBeenLastCalledWith({ ...idlePoseDiagnostics, status: 'waiting' })
+    vi.advanceTimersByTime(3000)
+    expect(onPose).toHaveBeenCalledTimes(3)
+    stale(3)
+    expect(s.callbacks.size).toBe(1)
+    s.frame(2)
+    expect(complete).toHaveBeenCalledTimes(2)
+    s.detectForVideo.mockReturnValueOnce(poseResult(false))
+    s.frame(4)
+    expect(s.detection.getLatestPose()).toBeUndefined()
+    s.frame(5)
+    expect(s.detection.getLatestPose()?.landmarks).toBe(landmarks)
+    s.detection.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not process frozen animation fallback frames after a stall', () => {
+    vi.useFakeTimers()
+    const s = setup()
+    s.source.video.requestVideoFrameCallback = undefined!
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => s.enqueue(callback))
+    vi.stubGlobal('cancelAnimationFrame', s.cancel)
+    s.detection.start(s.source)
+    s.frame(1)
+    vi.advanceTimersByTime(1500)
+    s.frame(2)
+    expect(s.detection.getLatestPose()).toBeUndefined()
+    s.video.currentTime = 2
+    s.frame(3)
+    expect(s.detectForVideo).toHaveBeenCalledTimes(2)
+    s.detection.stop()
+  })
+
+  it('rejects obsolete watchdogs across repeated mute events and session replacement', () => {
+    vi.useFakeTimers()
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const s = setup()
+    const track = Object.assign(new EventTarget(), { muted: false, readyState: 'live' })
+    s.detection.start({ ...s.source, tracks: [track as MediaStreamTrack] })
+    s.frame(1)
+    const stale = timers.mock.calls.at(-1)![0] as () => void
+    track.muted = true
+    track.dispatchEvent(new Event('mute'))
+    track.dispatchEvent(new Event('mute'))
+    expect(s.callbacks.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    track.muted = false
+    track.dispatchEvent(new Event('unmute'))
+    track.dispatchEvent(new Event('unmute'))
+    expect(s.callbacks.size).toBe(1)
+    s.frame(2)
+    stale()
+    expect(s.detection.getLatestPose()).toBeDefined()
+    const previous = timers.mock.calls.at(-1)![0] as () => void
+    s.detection.stop()
+    expect(vi.getTimerCount()).toBe(0)
+    s.detection.start(s.source)
+    s.frame(1)
+    previous()
+    expect(s.callbacks.size).toBe(1)
+    expect(s.detection.getLatestPose()).toBeDefined()
+    s.detection.stop()
+  })
+
   it('reports completed no-pose separately from clears, failed calls and stale callbacks', () => {
     const s = setup()
     const complete = vi.fn()

@@ -82,6 +82,8 @@
 .joint-measurements,
 .inference-performance,
 .trial-recording {
+  border-top: 2px solid #cbd5da;
+  padding-top: 1rem;
   margin-top: 1.5rem;
 }
 
@@ -135,15 +137,67 @@
 }
 
 .posture-visualization {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  background: white;
   min-width: 0;
-  margin: 1rem 0;
+  margin: 0 0 0.75rem;
   padding: 0.25rem 0.75rem 0.75rem;
   border: 1px solid #cbd5da;
   border-radius: 0.4rem;
 }
 
-.posture-visualization p:last-child {
-  margin-bottom: 0;
+.posture-visualization legend {
+  font-weight: 700;
+}
+
+.posture-visualization label {
+  margin-top: 0.25rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.posture-visualization select {
+  max-width: 100%;
+}
+
+.posture-visualization p {
+  flex-basis: 100%;
+  color: #824100;
+  font-weight: 600;
+}
+
+.preview-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0.875rem;
+  color: white;
+  background: #23404e;
+  border-radius: 0.75rem 0.75rem 0 0;
+}
+
+.preview-summary span {
+  margin-left: auto;
+}
+
+.preview-summary + .camera-preview {
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+
+.overlay-help {
+  margin-top: 0.75rem;
+}
+
+.overlay-help summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.overlay-help p {
+  margin-top: 0.5rem;
 }
 
 .joint-measurements-grid,
