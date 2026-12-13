@@ -1,0 +1,219 @@
+.shell > main:has(> .assessment) {
+  width: 100%;
+  max-width: 100rem;
+  padding: clamp(1rem, 2.3vw, 2.5rem);
+}
+.assessment {
+  --secondary: #536359;
+  --edge: #79877c;
+  --gap: clamp(.875rem, 1.5vw, 1.5rem);
+  font-size: .875rem;
+  color: var(--color-text-primary);
+}
+.assessment :is(h1, dl, dd, fieldset, legend, ul) { margin: 0; padding: 0; }
+.assessment h1 { font-size: clamp(1.35rem, 2.25vw, 1.875rem); }
+.assessment :is(legend, h2) { font-size: 1rem; font-weight: 600; }
+.assessment fieldset { border: none; min-width: 0; }
+.assessment p { font-size: .8125rem; color: var(--secondary); }
+.assessment :is(input, select, label, button) { cursor: pointer; accent-color: var(--color-primary); }
+.assessment :disabled, .assessment label:has(:disabled) { cursor: not-allowed; }
+.assessment :is(button, select, input, a):focus-visible,
+.assessment .view-selector input:focus-visible + span {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+}
+.assessment-row, .assessment-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.assessment-buttons { justify-content: flex-start; gap: var(--space-2); }
+.assessment-buttons button, .assessment-patient select {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-primary-hover);
+  min-height: 44px;
+  padding: .5rem .875rem;
+  font-weight: 600;
+}
+.assessment-buttons button:enabled:hover { background: var(--color-primary-soft); }
+.assessment-buttons button:disabled {
+  background: #ecefe9;
+  color: var(--secondary);
+  border-color: var(--color-border);
+  font-weight: 500;
+}
+.assessment-heading .back { padding: .375rem 0; }
+.preview-badge, .measurement-selector legend span {
+  border-radius: var(--radius-control);
+  padding: .25rem .625rem;
+  font-size: .8125rem;
+  color: var(--color-text-primary);
+  background: var(--color-beige);
+  font-weight: 500;
+}
+.assessment-heading .assessment-row + .assessment-row { margin-top: .375rem; }
+.assessment-patient {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .375rem .75rem;
+  min-width: 0;
+  font-weight: 600;
+}
+.assessment-patient select {
+  max-width: min(100%, 20rem);
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+.assessment-heading #patient-hint { text-align: right; margin-top: .25rem; }
+.assessment-heading [role=alert] { padding: .75rem; color: var(--color-error); background: white; }
+.assessment-workspace {
+  margin-block: var(--gap);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17rem;
+  gap: .875rem var(--gap);
+  align-items: start;
+}
+.assessment-settings {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  padding: 1rem;
+  min-width: 0;
+}
+.view-selector > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .5rem;
+  margin-block: .375rem;
+}
+.view-selector label { position: relative; }
+.view-selector input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.view-selector span {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--edge);
+  font-weight: 600;
+}
+.view-selector input:enabled + span:hover { background: var(--color-primary-soft); }
+.view-selector input:checked + span, .view-selector input:checked + span:hover {
+  color: white;
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.view-selector input:checked + span::before {
+  content: '';
+  width: .5rem;
+  height: .25rem;
+  border-left: 2px solid;
+  border-bottom: 2px solid;
+  transform: rotate(-45deg) translateY(-2px);
+}
+.view-selector:disabled span { border-style: dashed; }
+.camera-surface {
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  color: white;
+  background: #21362f;
+  border-radius: var(--radius-card);
+  margin-bottom: .75rem;
+}
+.camera-surface span { position: absolute; top: .75rem; left: 1rem; font-size: .8125rem; font-weight: 500; }
+.camera-surface p, .camera-surface svg { color: var(--color-primary-soft); }
+.visualization label, .measurement-options label {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+  font-weight: 500;
+}
+.visualization label { justify-content: space-between; }
+.visualization input {
+  appearance: none;
+  margin: 0;
+  width: 2.5rem;
+  height: 1.5rem;
+  padding: 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--edge);
+  border-radius: 2rem;
+}
+.visualization input::before {
+  content: '';
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--secondary);
+}
+.visualization input:checked { background: var(--color-primary); border-color: var(--color-primary); }
+.visualization input:checked::before { background: white; margin-left: auto; }
+.visualization h2, .assessment-consent, .assessment-actions, .measurement-selector legend {
+  border-top: 1px solid var(--color-border);
+  padding-top: .875rem;
+}
+.visualization h2, .assessment-consent { margin-top: .875rem; }
+.visualization ul { list-style: none; margin-block: .5rem; }
+.visualization li { display: flex; align-items: center; gap: .625rem; padding-block: .125rem; }
+.visualization li span { width: 1.375rem; height: .3rem; border-radius: 1rem; }
+.assessment dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
+.assessment dl { display: grid; gap: .5rem; margin-block: .625rem; }
+.assessment dd { color: var(--secondary); font-weight: 600; }
+.measurement-selector legend { width: 100%; }
+.measurement-selector legend span { margin-left: .25rem; }
+.measurement-selector .assessment-row { margin-top: .5rem; }
+.measurement-options { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+.measurement-options input { margin: 0; width: 1.125rem; height: 1.125rem; }
+.measurement-selector dl { background: white; padding: .75rem 1rem; border-radius: var(--radius-control); }
+.assessment-actions a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+.assessment-actions p { margin-top: .5rem; text-align: right; }
+
+@media (max-width: 1199px) {
+  .assessment-workspace { grid-template-columns: minmax(0, 1fr); }
+  .assessment-settings {
+    grid-column: 1;
+    grid-row: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap);
+  }
+  .assessment-consent { border: none; margin: 0; padding: 0; }
+  .assessment-heading #patient-hint { text-align: left; }
+}
+@media (max-width: 719px) {
+  .assessment-settings { display: block; }
+  .assessment-consent { border-top: 1px solid var(--color-border); margin-top: 1rem; padding-top: 1rem; }
+  .assessment-actions p { text-align: left; }
+  .assessment-patient, .assessment-patient select { width: 100%; max-width: 100%; }
+  .measurement-options { display: grid; }
+  .assessment-buttons { width: 100%; }
+  .assessment-buttons button { flex: 1 1 auto; padding-inline: .625rem; }
+}
+@media (max-width: 519px) {
+  .view-selector > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .camera-surface span { top: .5rem; left: .75rem; }
+  .camera-surface svg { width: 26px; height: 26px; }
+  .camera-surface { gap: .125rem; }
+}
+@media (forced-colors: active) {
+  .visualization input { appearance: auto; }
+  .visualization input::before { display: none; }
+}

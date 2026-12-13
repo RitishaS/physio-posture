@@ -1,0 +1,33 @@
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  min-height: 100vh;
+}
+.shell > main {
+  width: min(100%, 64rem);
+  margin-inline: auto;
+  padding: clamp(3rem, 10vh, 7rem) clamp(1rem, 5vw, 4rem);
+}
+.shell > main:focus { outline: none; }
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: .875rem;
+  margin-top: var(--space-8);
+}
+.notice svg { margin-top: 2px; }
+@media (max-width: 1199px) {
+  .shell { --sidebar-width: 14rem; }
+  .shell > main { padding-inline: var(--space-8); }
+}
+@media (max-width: 899px) {
+  .shell { display: block; }
+  .shell > main { padding: var(--space-10) clamp(1rem, 5vw, 2rem); }
+}
+
+.shell > main:has(> .dashboard) {
+  max-width: 72rem;
+  width: 100%;
+  padding: clamp(var(--space-6), 3vw, var(--space-12)) clamp(var(--space-4), 4vw, var(--space-12));
+}

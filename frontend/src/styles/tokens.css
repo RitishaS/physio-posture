@@ -1,0 +1,41 @@
+:root {
+  --color-brand: #789582;
+  --color-primary: #526F5B;
+  --color-primary-hover: #425C4A;
+  --color-primary-soft: #E5EDE4;
+  --color-beige: #F5F0E6;
+  --color-background: #FAF9F6;
+  --color-surface: #FFFFFF;
+  --color-on-primary: var(--color-surface);
+  --color-text-primary: #29382F;
+  --color-text-secondary: #66736A;
+  --color-border: #DCE3D9;
+  --color-error: #b91c1c;
+  --color-focus: var(--color-primary);
+
+  --art-skin: #d99370;
+  --art-hair: #342F29;
+  --art-fabric-dark: #304638;
+  --art-fabric: var(--color-primary-hover);
+  --art-top: var(--color-brand);
+  --art-highlight: #ADC4AF;
+  --art-shadow: #CCD9C9;
+  --art-guide: var(--color-primary);
+  --art-marker: var(--color-text-primary);
+
+  --font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+  --space-1: .25rem;
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --shadow-surface: 0 3px 12px rgb(41 56 47 / 4%);
+  --sidebar-width: 16rem;
+}
