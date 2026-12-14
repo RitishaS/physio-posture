@@ -12,13 +12,31 @@ import { expect, it } from 'vitest'
 const browser = [process.env.CHROME_PATH, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome']
   .find(path => path && existsSync(path))
+const poseAssets = new Map([
+  ['mediapipe/pose_landmarker_full.task', 'application/octet-stream'],
+  ['mediapipe/wasm/vision_wasm_internal.js', 'text/javascript'],
+  ['mediapipe/wasm/vision_wasm_internal.wasm', 'application/wasm'],
+  ['mediapipe/wasm/vision_wasm_module_internal.js', 'text/javascript'],
+  ['mediapipe/wasm/vision_wasm_module_internal.wasm', 'application/wasm'],
+])
+const pocPublic = new URL('../../../poc/public/', import.meta.url)
+const hasFullModel = existsSync(new URL('mediapipe/pose_landmarker_full.task', pocPublic))
+const normalPoseDiagnostics = /^(Graph (successfully started running|finished closing successfully)\.|I\d{4} .* gl_context\.cc:\d+\] GL version: .+|W\d{4} .* gl_context\.cc:\d+\] OpenGL error checking is disabled|I\d{4} .* gl_context_webgl\.cc:\d+\] Successfully destroyed WebGL context with handle \d+|INFO: Created TensorFlow Lite XNNPACK delegate for CPU\.)$/
 
 // Serve an in-memory production build on a fresh origin so browser storage starts empty.
 async function serveDemo() {
-  const output = await build({ configFile: false, logLevel: 'silent', build: { write: false } })
+  const output = await build({ logLevel: 'silent', build: { write: false } })
   if (!('output' in output)) throw new Error('Expected a single build')
   const server = createServer((request, response) => {
     const path = request.url?.slice(1) ?? ''
+    response.setHeader('Content-Security-Policy', "connect-src 'self'")
+    const type = poseAssets.get(path)
+    if (type) {
+      const asset = new URL(path, pocPublic)
+      if (!existsSync(asset)) return response.writeHead(404).end()
+      response.setHeader('Content-Type', type)
+      return response.end(readFileSync(asset))
+    }
     const file = output.output.find(item => item.fileName === (path.startsWith('assets/') ? path : 'index.html'))
     if (!file) return response.writeHead(404).end()
     response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' :
@@ -33,7 +51,7 @@ async function serveDemo() {
 }
 
 // Only connect to the new headless test profile, never an existing user browser.
-async function connect(profile: string, origin: string, failures: string[]) {
+async function connect(profile: string, origin: string, failures: string[], cameraTest: { enabled: boolean }) {
   const portFile = join(profile, 'DevToolsActivePort')
   for (let i = 0; i < 200 && !existsSync(portFile); i++) await delay(50)
   const port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
@@ -52,14 +70,26 @@ async function connect(profile: string, origin: string, failures: string[]) {
       pending.get(id)?.(event.data)
       pending.delete(id)
     }
-    if (method === 'Runtime.exceptionThrown' || (method === 'Runtime.consoleAPICalled' &&
-      ['error', 'warning', 'log'].includes(params.type))) failures.push(method)
+    if (method === 'Runtime.exceptionThrown') failures.push(method)
+    if (method === 'Runtime.consoleAPICalled' && ['error', 'warning', 'log'].includes(params.type)) {
+      const message = params.args.map((arg: { value?: string; description?: string }) =>
+        arg.value ?? arg.description ?? '').join(' ').trim()
+      if (!cameraTest.enabled || params.type === 'error' || !normalPoseDiagnostics.test(message)) {
+        failures.push(`${params.type}: ${message}`)
+      }
+    }
     if (method === 'Network.requestWillBeSent') {
       const { url, method } = params.request
-      if (!url.startsWith('data:') && (new URL(url).origin !== origin || method !== 'GET' ||
-        ['Fetch', 'XHR', 'Ping'].includes(params.type))) failures.push('Unexpected request')
+      if (!url.startsWith('data:')) {
+        const target = new URL(url)
+        const expectedPose = cameraTest.enabled && poseAssets.has(target.pathname.slice(1))
+        if (target.origin !== origin || method !== 'GET' ||
+          (['Fetch', 'XHR', 'Ping'].includes(params.type) && !expectedPose)) failures.push('Unexpected request: ' + target.origin + target.pathname)
+      }
     }
-    if (method === 'Network.responseReceived' && params.response.status >= 400) failures.push('HTTP error')
+    if (method === 'Network.responseReceived' && params.response.status >= 400 &&
+      !(cameraTest.enabled && !hasFullModel && params.response.status === 404 &&
+        params.response.url === origin + '/mediapipe/pose_landmarker_full.task')) failures.push('HTTP error')
     if (method?.startsWith('DOMStorage.domStorageItem')) failures.push('Browser storage write')
   }
   async function send(method: string, params: object = {}) {
@@ -80,9 +110,10 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
   const failures: string[] = []
+  const cameraTest = { enabled: false }
   let connection: Awaited<ReturnType<typeof connect>> | undefined
   try {
-    connection = await connect(profile, origin, failures)
+    connection = await connect(profile, origin, failures, cameraTest)
     const { send } = connection
     for (const domain of ['Page', 'Runtime', 'Network', 'DOMStorage']) await send(domain + '.enable')
     async function evaluate(expression: string) {
@@ -90,8 +121,8 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
       if (reply.exceptionDetails) throw new Error('Browser assertion failed: ' + expression)
       return reply.result.value
     }
-    async function waitFor(expression: string) {
-      for (let i = 0; i < 100; i++) {
+    async function waitFor(expression: string, attempts = 100) {
+      for (let i = 0; i < attempts; i++) {
         if (await evaluate(expression)) return
         await delay(25)
       }
@@ -560,6 +591,67 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     expect(await evaluate(element(chooser) + '.value')).toBe('')
     await fill(chooser, 'DEMO-001')
     await text('Demo patient DEMO-001')
+
+    cameraTest.enabled = true
+    const startCamera = '.camera-area button:first-child'
+    const stopCamera = '.camera-area button:last-child'
+    await evaluate(`navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotAllowedError') }`)
+    await click(startCamera)
+    await text('Camera access was blocked')
+    expect(await evaluate(element(startCamera) + '.disabled')).toBe(false)
+
+    await evaluate(`(() => {
+      window.testTracks = []
+      navigator.mediaDevices.getUserMedia = async ({ audio, video }) => {
+        if (audio !== false || !video) throw new Error('Expected video only')
+        const source = document.createElement('canvas')
+        source.width = 320
+        source.height = 240
+        const context = source.getContext('2d')
+        context.fillStyle = '#ffffff'
+        context.fillRect(0, 0, 320, 240)
+        const stream = source.captureStream(12)
+        const track = stream.getVideoTracks()[0]
+        window.testTracks.push(track)
+        const timer = setInterval(() => {
+          if (track.readyState !== 'live') { clearInterval(timer); return }
+          context.fillRect(0, 0, 320, 240)
+        }, 90)
+        return stream
+      }
+    })()`)
+
+    const live = 'document.querySelector(".camera-surface video").videoWidth === 320'
+    const released = 'window.testTracks.at(-1).readyState === "ended"'
+    await click(startCamera)
+    await waitFor(live)
+    if (hasFullModel) {
+      await waitFor('document.querySelector(".camera-area [role=status]").textContent.includes("No person detected")', 400)
+    }
+    await click('input[name=mirror]')
+    expect(await evaluate('document.querySelector(".camera-surface video").classList.contains("camera-mirrored")')).toBe(true)
+    await click(stopCamera)
+    await waitFor(released + ' && document.querySelector(".camera-surface video").srcObject === null')
+
+    await click(startCamera)
+    await waitFor(live)
+    await fill(chooser, 'DEMO-002')
+    await waitFor(released)
+    await text('Demo patient DEMO-002')
+    await fill(chooser, 'DEMO-001')
+    await text('Demo patient DEMO-001')
+
+    await click(startCamera)
+    await waitFor(live)
+    await switchMode('Sitting')
+    await waitFor(released)
+    await click(startCamera)
+    await waitFor(live)
+    await review()
+    await waitFor(released)
+    await backFromReview()
+    expect(await evaluate('document.querySelector(".camera-surface video").srcObject')).toBe(null)
+
     await click('.back')
     await visible('.profile')
     await click('nav a[href="/patients"]')

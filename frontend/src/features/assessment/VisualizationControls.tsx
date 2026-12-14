@@ -13,7 +13,7 @@ export default function VisualizationControls({ preferences, disabled, dispatch 
       <input type="checkbox" role="switch" name={key} checked={preferences[key]}
         onChange={() => dispatch({ type: 'toggle', key })} />
     </label>)}
-    <p>Temporary preferences only. Live overlays are unavailable.</p>
+    <p>Overlays use the live camera. The selected view does not change when the preview is mirrored.</p>
     <h2>Overlay legend</h2>
     <ul>{Object.values(overlays).map(({ label, color }) =>
       <li key={label}><span aria-hidden="true" style={{ backgroundColor: color }} />{label}</li>)}</ul>

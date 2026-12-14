@@ -81,6 +81,27 @@ function rays(start: number, end: number, length = 50) {
 }
 
 describe('Skeleton renderer', () => {
+  it('updates mirror and skeleton visibility while preserving separately enabled static guides', () => {
+    const { create, context } = setup()
+    const renderer = create()
+    renderer.setVisualization('standing', 'front')
+    renderer.setReferenceLinesVisible(true)
+    renderer.setDeviationLinesVisible(true)
+    renderer.render(postureLandmarks())
+    const markerX = context.arc.mock.calls[0][0]
+    context.arc.mockClear()
+    renderer.setMirrored(true)
+    expect(context.arc.mock.calls[0][0]).toBeCloseTo(320 - markerX)
+
+    const colors: string[] = []
+    context.arc.mockClear()
+    context.stroke.mockImplementation(() => { colors.push(context.strokeStyle) })
+    renderer.setStaticSkeletonVisible(false)
+    expect(context.arc).not.toHaveBeenCalled()
+    expect(colors).toEqual(['#22C55E', '#EF4444'])
+    renderer.dispose()
+  })
+
   const available = (degrees: number) => ({
     status: 'available', degrees, quality: { status: 'passed', minimumVisibility: 1 },
   } as const)

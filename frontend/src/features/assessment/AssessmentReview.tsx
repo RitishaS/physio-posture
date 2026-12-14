@@ -19,7 +19,7 @@ export default function AssessmentReview({ open, patient, title, view, selected,
   return <section className="demo-review" aria-labelledby="review-heading">
     <h2 tabIndex={-1} ref={heading} id="review-heading">Assessment Review</h2>
     <p className="patient-notice"><strong>Demo preview only.</strong> No assessment has been recorded.
-      Camera use and consent are not enabled. Do not enter real patient information.</p>
+      Patient consent and recording are unavailable. Use sample records for this review.</p>
     <p>{patient.fullName} · {patient.id} · {title} · {views[view]} view</p>
     <p>Assessment date: Not recorded</p>
     <div className="review-summary">

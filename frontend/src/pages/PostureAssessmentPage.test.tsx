@@ -49,8 +49,11 @@ it('shows only the chosen patient’s consent, safe defaults and no results', ()
   expect(html.match(/role="switch"/g)).toHaveLength(4)
   expect(html.match(/type="radio"/g)).toHaveLength(4)
   for (const color of ['#A855F7', '#22C55E', '#EF4444']) expect(html).toContain(color)
-  for (const label of ['Start Camera', 'Stop Camera', 'Capture Snapshot', 'Review Assessment']) {
+  expect(html).toMatch(/<button (?![^>]*disabled)[^>]*>Start Camera/)
+  for (const label of ['Stop Camera', 'Capture Snapshot', 'Review Assessment']) {
     expect(html).toMatch(new RegExp('<button [^>]*disabled=""[^>]*>' + label))
   }
-  expect(html).not.toMatch(/<video|<canvas|°|score/i)
+  expect(html).toMatch(/<video [^>]*hidden=""/)
+  expect(html).toMatch(/<canvas [^>]*hidden=""/)
+  expect(html).not.toMatch(/°|score/i)
 })

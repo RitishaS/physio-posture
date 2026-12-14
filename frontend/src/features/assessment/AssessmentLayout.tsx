@@ -44,7 +44,7 @@ function Workspace({ config, patient }: { config: AssessmentConfig; patient?: De
       }} />}
     {!reviewing && <div className="assessment-workspace">
       <CameraViewSelector view={state.view} disabled={!patient} dispatch={dispatch} />
-      <CameraPreview view={state.view} />
+      <CameraPreview mode={config.mode} view={state.view} preferences={state.preferences} enabled={Boolean(patient)} />
       <MeasurementSelector options={config.options[state.view]} selected={state.selected}
         disabled={!patient} dispatch={dispatch} />
       <aside className="assessment-settings" aria-label="Preview settings">

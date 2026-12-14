@@ -13,6 +13,6 @@ export default function AssessmentActions({ patientId, previewRef, onPreview }: 
         <button disabled aria-describedby="action-help">Review Assessment</button>
       </div>
     </div>
-    <p id="action-help">Capture and review require camera and measurement integration. No assessment is saved.</p>
+    <p id="action-help">Live camera preview is available for testing. Saving measurements and snapshots is unavailable.</p>
   </footer>
 }

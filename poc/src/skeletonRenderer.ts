@@ -247,6 +247,7 @@ function drawStaticPosture(
   project: (point: ImagePoint) => ImagePoint,
   skeleton: NonNullable<Policy['skeleton']>,
   visible: Policy['deviations'],
+  skeletonVisible: boolean,
   references: boolean,
   highlights: boolean,
   threshold: number,
@@ -305,9 +306,10 @@ function drawStaticPosture(
     context.stroke()
   }
   stroke(guides, '#22C55E', 2)
-  stroke(base, purple, 3)
+  if (skeletonVisible) stroke(base, purple, 3)
   stroke(red, '#EF4444', 3)
 
+  if (!skeletonVisible) return
   context.fillStyle = purple
   context.strokeStyle = '#FFFFFF'
   context.lineWidth = 1.5
@@ -326,11 +328,13 @@ function drawStaticPosture(
 export function createSkeletonRenderer(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
-  { visibilityThreshold = 0.5, mirrored = false }: SkeletonOptions = {},
+  { visibilityThreshold = 0.5, mirrored: initiallyMirrored = false }: SkeletonOptions = {},
 ) {
   let landmarks: Landmarks | undefined
   let measurements: JointMeasurements | undefined
   let measurementMethod: MeasurementMethod | undefined
+  let mirrored = initiallyMirrored
+  let staticSkeletonVisible = true
   let referenceLinesVisible = false
   let deviationLinesVisible = false
   let visualization = getVisualizationPolicy('general', '')
@@ -402,7 +406,7 @@ export function createSkeletonRenderer(
         context.clip()
         if (visualization.skeleton) {
           drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
-            referenceLinesVisible, deviationLinesVisible, visibilityThreshold, video)
+            staticSkeletonVisible, referenceLinesVisible, deviationLinesVisible, visibilityThreshold, video)
           return
         }
 
@@ -514,6 +518,16 @@ export function createSkeletonRenderer(
     setDeviationLinesVisible(visible: boolean) {
       if (visible === deviationLinesVisible) return
       deviationLinesVisible = visible
+      redraw()
+    },
+    setStaticSkeletonVisible(visible: boolean) {
+      if (visible === staticSkeletonVisible) return
+      staticSkeletonVisible = visible
+      redraw()
+    },
+    setMirrored(enabled: boolean) {
+      if (enabled === mirrored) return
+      mirrored = enabled
       redraw()
     },
     clearAngles() {

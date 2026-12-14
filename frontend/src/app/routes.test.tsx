@@ -168,7 +168,12 @@ describe('Physio AI navigation', () => {
       expect(html).toContain('href="#main"')
       expect(html).toContain('<main id="main"')
       expect(html).toContain('Clinical validation pending')
-      expect(html).not.toMatch(/register|sign up|<video/i)
+      expect(html).not.toMatch(/register|sign up/i)
+      if (path === '/assessments/standing' || path === '/assessments/sitting') {
+        expect(html).toMatch(/<video [^>]*hidden=""/)
+      } else {
+        expect(html).not.toContain('<video')
+      }
     },
   )
 })
