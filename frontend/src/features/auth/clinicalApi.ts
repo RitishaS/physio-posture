@@ -34,6 +34,18 @@ export interface PatientAssessment {
   side: string | null
 }
 export interface PatientProfile extends PatientRecord { assessments: PatientAssessment[] }
+export interface AssessmentReportSection {
+  title: string
+  fields: { label: string; value: string }[]
+  message: string | null
+  groups: AssessmentReportSection[]
+}
+export interface AssessmentReport {
+  assessment_id: string
+  kind: PatientAssessment['kind']
+  revision: number
+  sections: AssessmentReportSection[]
+}
 interface StandingObservationKey {
   observation_id: string
   side: 'none' | 'left' | 'right'
@@ -73,9 +85,9 @@ export class ClinicalError extends Error {
   }
 }
 
-async function request<T>(path: string, options: {
+async function requestResponse(path: string, options: {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown; csrf?: string; signal?: AbortSignal
-} = {}): Promise<T> {
+} = {}): Promise<Response> {
   const { method = 'GET', body, csrf, signal } = options
   const headers = new Headers()
   if (body !== undefined) headers.set('Content-Type', 'application/json')
@@ -90,6 +102,11 @@ async function request<T>(path: string, options: {
     throw new ClinicalError(503)
   }
   if (!response.ok) throw new ClinicalError(response.status)
+  return response
+}
+
+async function request<T>(path: string, options?: Parameters<typeof requestResponse>[1]): Promise<T> {
+  const response = await requestResponse(path, options)
   if (response.status === 204) return undefined as T
   try {
     return await response.json() as T
@@ -112,6 +129,14 @@ export const clinicalApi = {
   savedStandingAssessment: (patientId: string, id: string, signal: AbortSignal) => request<SavedStandingAssessment>(
     '/patients/' + encodeURIComponent(patientId) + '/standing-assessments/' + encodeURIComponent(id), { signal },
   ),
+  assessmentReport: (id: string, kind: PatientAssessment['kind'] | undefined, signal: AbortSignal) =>
+    request<AssessmentReport>('/assessment-reports/' + encodeURIComponent(id) + (kind ? '?kind=' + kind : ''), { signal }),
+  assessmentReportPdf: async ({ assessment_id, kind, revision }: AssessmentReport, signal: AbortSignal) => {
+    const query = new URLSearchParams({ kind, revision: String(revision) })
+    const response = await requestResponse('/assessment-reports/' + encodeURIComponent(assessment_id) + '/pdf?' + query, { signal })
+    if (response.headers.get('Content-Type') !== 'application/pdf') throw new ClinicalError(503)
+    return response.blob()
+  },
   search: (search: PatientSearch, csrf: string, signal?: AbortSignal) =>
     request<ClinicalPatient[]>('/patients/search', { method: 'POST', body: search, csrf, signal }),
   savePatient: (patient: PatientInput, csrf: string, id?: string, signal?: AbortSignal) => request<PatientRecord>(

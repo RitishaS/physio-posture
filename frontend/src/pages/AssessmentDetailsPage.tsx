@@ -52,11 +52,7 @@ export default function AssessmentDetailsPage() {
     {saved.data && <AssessmentComparisonPanel key={record.id} current={saved.data}
       earlier={earlierAssessments(workspace.data.assessments, record)} />}
     <div className="patient-bar">
-      <p id="report-help">PDF report generation is unavailable.</p>
-      <div className="patient-actions">
-        <Link className="patient-button primary" to={'/reports/' + record.id}>Open Report Preview</Link>
-        <button className="patient-button" disabled aria-describedby="report-help">Generate Report</button>
-      </div>
+      <Link className="patient-button primary" to={'/reports/' + record.id + '?kind=' + record.kind}>Preview Report</Link>
     </div>
   </div>
 }
