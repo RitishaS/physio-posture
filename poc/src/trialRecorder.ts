@@ -1,6 +1,6 @@
-import { measuredJoints } from './jointMeasurements'
-import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
-import type { PoseModel } from './poseLandmarker'
+import { measuredJoints } from '../../shared/pose/jointMeasurements'
+import type { MeasurementMethod, measureJointAngles } from '../../shared/pose/jointMeasurements'
+import type { PoseModel } from '../../shared/pose/poseLandmarker'
 
 export const testIds = [
   'A01', 'A02', 'A03', 'A04', 'A05', 'A06',

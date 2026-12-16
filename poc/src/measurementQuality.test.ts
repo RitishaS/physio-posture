@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateMeasurementQuality } from './measurementQuality'
+import { evaluateMeasurementQuality } from '../../shared/pose/measurementQuality'
 
 const inside = Object.freeze({ x: 0.5, y: 0.5, visibility: 0.9 })
 

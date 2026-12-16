@@ -8,7 +8,7 @@ export interface AssessmentState {
 
 export const initialState: AssessmentState = {
   view: 'front',
-  preferences: { skeleton: true, reference: false, deviation: false, mirror: false },
+  preferences: { skeleton: true, landmarks: false, reference: false, deviation: false, mirror: false },
   selected: [],
 }
 

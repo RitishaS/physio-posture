@@ -4,7 +4,7 @@ export interface Point2D {
   readonly y: number
 }
 
-export interface Point3D extends Point2D {
+interface Point3D extends Point2D {
   readonly z: number
 }
 

@@ -14,7 +14,7 @@ export const overlays = {
 
 export type View = keyof typeof views
 export type Measurement = keyof typeof measurements
-export type Preference = keyof typeof overlays | 'mirror'
+export type Preference = keyof typeof overlays | 'landmarks' | 'mirror'
 export type AssessmentConfig = {
   mode: 'standing' | 'sitting'
   title: string

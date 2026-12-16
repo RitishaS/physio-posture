@@ -4,8 +4,8 @@ import {
   calculateImageAngle2D,
   calculateWorldAngle3D,
   jointAngleLandmarkIndices,
-} from './jointAngles'
-import type { AngleResult } from './jointAngles'
+} from '../../shared/pose/jointAngles'
+import type { AngleResult } from '../../shared/pose/jointAngles'
 
 const origin2D = { x: 0, y: 0 }
 const origin3D = { ...origin2D, z: 0 }

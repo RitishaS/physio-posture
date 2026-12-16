@@ -17,7 +17,7 @@ it.each(views.flatMap(from => views.map(to => [from, to] as const)))('filters se
 
 it('isolates preferences from measurements and keeps anatomical sides unchanged', () => {
   expect(initialState).toEqual({ view: 'front', selected: [],
-    preferences: { skeleton: true, reference: false, deviation: false, mirror: false } })
+    preferences: { skeleton: true, landmarks: false, reference: false, deviation: false, mirror: false } })
   let state = step(initialState, { type: 'measurement', key: 'hip' })
   state = step(state, { type: 'measurement', key: 'shoulder' })
   expect(state.selected).toEqual(['shoulder', 'hip'])
@@ -27,7 +27,7 @@ it('isolates preferences from measurements and keeps anatomical sides unchanged'
   expect(state.selected).toEqual([])
   expect(step(state, { type: 'measurement', key: 'hip' })).toBe(state)
   state = step(state, { type: 'all' })
-  for (const key of ['skeleton', 'reference', 'deviation', 'mirror'] as const) {
+  for (const key of ['skeleton', 'landmarks', 'reference', 'deviation', 'mirror'] as const) {
     const previous = state
     state = step(state, { type: 'toggle', key })
     expect(state.preferences).toEqual({ ...previous.preferences, [key]: !previous.preferences[key] })

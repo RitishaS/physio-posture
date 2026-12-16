@@ -1,13 +1,9 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
+import { defaultPoseModel, poseModels, type PoseModel } from './poseModels'
+
+export { defaultPoseModel, poseModels, type PoseModel } from './poseModels'
 
 type Delegate = 'GPU' | 'CPU'
-
-export const poseModels = {
-  full: { label: 'Full', asset: 'pose_landmarker_full.task' },
-  lite: { label: 'Lite', asset: 'pose_landmarker_lite.task' },
-} as const
-export type PoseModel = keyof typeof poseModels
-export const defaultPoseModel: PoseModel = 'full'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)

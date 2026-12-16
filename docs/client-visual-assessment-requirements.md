@@ -109,7 +109,7 @@ Review the feature dependencies and release order against the master plan, espec
 | Experimental 2D and 3D geometric shoulder, elbow, and knee angles, quality checks, and inference performance statistics | Approved posture references and patient comparison, approved observation rules and clinical scoring, patient assessment history, and clinical reports |
 | Camera lifecycle handling and Vite development/preview CSP privacy protection | Detailed live validation, including accuracy, view coverage, reliability, and live privacy. Equivalent production hosting protection requires separate configuration |
 
-[POC setup and diagnostics](../poc/README.md) · [Renderer](../poc/src/skeletonRenderer.ts) · [Measurement implementation](../poc/src/jointMeasurements.ts) · [Vite policy](../poc/vite.config.ts) · [Phase 0 live testing protocol](phase-0-live-testing-protocol.md)
+[POC setup and diagnostics](../poc/README.md) · [Renderer](../shared/pose/skeletonRenderer.ts) · [Measurement implementation](../shared/pose/jointMeasurements.ts) · [Vite policy](../poc/vite.config.ts) · [Phase 0 live testing protocol](phase-0-live-testing-protocol.md)
 
 ## Release 1 decisions to confirm
 

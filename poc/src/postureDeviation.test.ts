@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getPostureLandmarks, measurePostureDeviations } from './postureDeviation'
+import { getPostureLandmarks, measurePostureDeviations } from '../../shared/pose/postureDeviation'
 
 function point(x: number, y: number, visibility = 0.70) {
   return { x, y, visibility }

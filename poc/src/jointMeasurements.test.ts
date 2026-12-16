@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createJointMeasurementStream, measureJointAngles, measuredJoints } from './jointMeasurements'
-import { createPoseDetection } from './poseDetection'
-import type { DetectedPose } from './poseDetection'
+import { createJointMeasurementStream, measureJointAngles, measuredJoints } from '../../shared/pose/jointMeasurements'
+import { createPoseDetection } from '../../shared/pose/poseDetection'
+import type { DetectedPose } from '../../shared/pose/poseDetection'
 
 const passed = { status: 'passed', minimumVisibility: 0.9 }
 const missing = {

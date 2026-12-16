@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { createPoseLandmarkerSession, defaultPoseModel, poseModels } from './poseLandmarker'
-import type { PoseModel } from './poseLandmarker'
-import { createPoseDetection, idlePoseDiagnostics } from './poseDetection'
-import { createSkeletonRenderer } from './skeletonRenderer'
+import { createPoseLandmarkerSession, defaultPoseModel, poseModels } from '../../shared/pose/poseLandmarker'
+import type { PoseModel } from '../../shared/pose/poseLandmarker'
+import { createPoseDetection, idlePoseDiagnostics } from '../../shared/pose/poseDetection'
+import { createSkeletonRenderer } from '../../shared/pose/skeletonRenderer'
 import {
   createJointMeasurementStream, defaultMeasurementMethod, measuredJoints,
-} from './jointMeasurements'
-import type { MeasurementMethod, measureJointAngles } from './jointMeasurements'
-import { defaultMeasurementVisibility } from './measurementQuality'
+} from '../../shared/pose/jointMeasurements'
+import type { MeasurementMethod, measureJointAngles } from '../../shared/pose/jointMeasurements'
+import { defaultMeasurementVisibility } from '../../shared/pose/measurementQuality'
 import { cameraViews, createTrialRecorder, downloadTrialCsv, movementCases, testIds, validateTrialMetadata } from './trialRecorder'
 import type { TrialMetadata } from './trialRecorder'
-import { visualizationModes, visualizationViews } from './postureVisualization'
-import type { VisualizationMode, VisualizationView } from './postureVisualization'
+import { visualizationModes, visualizationViews } from '../../shared/pose/postureVisualization'
+import type { VisualizationMode, VisualizationView } from '../../shared/pose/postureVisualization'
 import './App.css'
 
 type ModelState =

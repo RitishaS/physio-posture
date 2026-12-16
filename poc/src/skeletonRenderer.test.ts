@@ -1,8 +1,8 @@
 import { PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { NormalizedLandmark, PoseLandmarkerResult } from '@mediapipe/tasks-vision'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createPoseDetection } from './poseDetection'
-import { createSkeletonRenderer } from './skeletonRenderer'
+import { createPoseDetection } from '../../shared/pose/poseDetection'
+import { createSkeletonRenderer } from '../../shared/pose/skeletonRenderer'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -81,6 +81,8 @@ function rays(start: number, end: number, length = 50) {
 }
 
 describe('Skeleton renderer', () => {
+  const views = ['front', 'rear', 'left_side', 'right_side'] as const
+
   it('updates mirror and skeleton visibility while preserving separately enabled static guides', () => {
     const { create, context } = setup()
     const renderer = create()
@@ -101,6 +103,97 @@ describe('Skeleton renderer', () => {
     expect(colors).toEqual(['#22C55E', '#EF4444'])
     renderer.dispose()
   })
+
+  it('labels the visible static angles only when the execution view opts in', () => {
+    const { create, context, size } = setup()
+    size.width = 700
+    size.height = 500
+    const renderer = create({ staticAngleLabels: true })
+    renderer.setVisualization('standing', 'left_side')
+    renderer.setReferenceLinesVisible(true)
+    renderer.setDeviationLinesVisible(true)
+    renderer.render(postureLandmarks())
+    expect(context.fillText.mock.calls.map(([label]) => label)).toEqual([expect.stringMatching(/^Trunk inclination [\d.]+°$/)])
+
+    const obscured = postureLandmarks()
+    obscured[23] = landmark(0.125, 0.75, 0.1)
+    context.fillText.mockClear()
+    renderer.render(obscured)
+    expect(context.fillText).not.toHaveBeenCalled()
+    renderer.dispose()
+  })
+
+  it.each([['rear', 160], ['left_side', 100], ['right_side', 220]] as const)(
+    'anchors the standing camera guide to the visible ankles in %s', (view, guideX) => {
+      const { create, context } = setup()
+      const renderer = create({ bodyGuide: true })
+      const points = Array<NormalizedLandmark | undefined>(33).fill(undefined)
+      for (const [index, x, y] of [[7, 0.25, 0.1], [8, 0.75, 0.1], [27, 0.25, 0.9], [28, 0.75, 0.9]]) {
+        points[index] = landmark(x, y)
+      }
+      renderer.setVisualization('standing', view)
+      renderer.setReferenceLinesVisible(true)
+      renderer.render(points)
+      expect(context.moveTo.mock.calls[0]).toEqual([guideX, 18])
+      expect(context.lineTo.mock.calls[0]).toEqual([guideX, 162])
+      renderer.dispose()
+    },
+  )
+
+  it.each((['standing', 'sitting'] as const).flatMap(mode => views.map(view => [mode, view] as const)))(
+    'draws and connects all visible landmarks in %s %s', (mode, view) => {
+      const { create, context } = setup()
+      const renderer = create()
+      const points = Array.from({ length: 33 }, (_, i) => landmark(0.15 + i * 0.02, 0.15 + i * 0.015))
+      const colors: string[] = []
+      const connections: number[][] = []
+      let from: number[] = []
+      context.stroke.mockImplementation(() => { colors.push(context.strokeStyle) })
+      context.moveTo.mockImplementation((x, y) => { from = [x, y] })
+      context.lineTo.mockImplementation((x, y) => {
+        if (context.strokeStyle === '#A855F7') connections.push([...from, x, y])
+      })
+      renderer.setVisualization(mode, view)
+      renderer.setReferenceLinesVisible(true)
+      renderer.setDeviationLinesVisible(true)
+      renderer.render(points)
+      const focusedCount = view === 'front' || view === 'rear' ? 10 : 5
+      expect(context.arc).toHaveBeenCalledTimes(focusedCount)
+
+      context.arc.mockClear()
+      colors.length = 0
+      connections.length = 0
+      renderer.setAllLandmarksVisible(true)
+      expect(context.arc).toHaveBeenCalledTimes(33)
+      expect(colors).toEqual(expect.arrayContaining(['#22C55E', '#EF4444']))
+      const projected = ({ x, y }: NormalizedLandmark) => [40 + x * 240, y * 180]
+      const fullSkeleton = PoseLandmarker.POSE_CONNECTIONS.map(({ start, end }) => [
+        ...projected(points[start]), ...projected(points[end]),
+      ])
+      expect(connections.slice(0, fullSkeleton.length)).toEqual(fullSkeleton)
+
+      context.arc.mockClear()
+      connections.length = 0
+      renderer.render([landmark(0.5, 0.5, 0.1), landmark(1.1, 0.5), ...points.slice(2)])
+      expect(context.arc).toHaveBeenCalledTimes(31)
+      const visibleConnections = fullSkeleton.filter((_, i) => {
+        const { start, end } = PoseLandmarker.POSE_CONNECTIONS[i]
+        return start >= 2 && end >= 2
+      })
+      expect(connections.slice(0, visibleConnections.length)).toEqual(visibleConnections)
+
+      colors.length = 0
+      context.arc.mockClear()
+      renderer.setStaticSkeletonVisible(false)
+      expect(colors).not.toContain('#A855F7')
+      expect(context.arc).toHaveBeenCalledTimes(31)
+
+      context.arc.mockClear()
+      renderer.setAllLandmarksVisible(false)
+      expect(context.arc).not.toHaveBeenCalled()
+      renderer.dispose()
+    },
+  )
 
   const available = (degrees: number) => ({
     status: 'available', degrees, quality: { status: 'passed', minimumVisibility: 1 },
@@ -147,7 +240,6 @@ describe('Skeleton renderer', () => {
     renderer.dispose()
   })
 
-  const views = ['front', 'rear', 'left_side', 'right_side'] as const
   it.each((['standing', 'sitting'] as const).flatMap(mode => views.map(view => [mode, view] as const)))(
     'renders independent static layers for %s %s', (mode, view) => {
       const s = setup()

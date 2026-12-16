@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { getVisualizationPolicy, visualizationModes } from './postureVisualization'
-import type { VisualizationView } from './postureVisualization'
+import { getVisualizationPolicy, visualizationModes } from '../../shared/pose/postureVisualization'
+import type { VisualizationView } from '../../shared/pose/postureVisualization'
 
 const views = ['', 'front', 'rear', 'left_side', 'right_side'] as const
 const allJoints = ['leftShoulder', 'rightShoulder', 'leftElbow', 'rightElbow', 'leftKnee', 'rightKnee']
