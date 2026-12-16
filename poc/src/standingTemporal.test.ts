@@ -37,8 +37,12 @@ describe('temporal statistics', () => {
     { data: [-Number.MAX_VALUE, Number.MAX_VALUE], median: 0, mad: Number.MAX_VALUE },
   ])('retains signed and unusual readings $data', ({ data, median, mad }) => {
     const engine = start()
-    data.forEach((value, i) => engine.addFrame(frame(engine, i, reading(value))))
-    expect(left(engine, data.length)).toMatchObject({
+    // Exercise extreme finite inputs on a linear channel without angular wrapping.
+    data.forEach((value, i) => engine.addFrame(frame(engine, i, {
+      ...reading(value), observationId: 'A04', side: 'bilateral', proxy: 'shoulder',
+      method: 'signed-vertical-difference', unit: 'px',
+    })))
+    expect(engine.snapshot(data.length).find(r => r.key.observationId === 'A04')).toMatchObject({
       validationStatus: 'unvalidated', availability: 'available', reason: null,
       statistics: { median, medianAbsoluteDeviation: mad, minimum: Math.min(...data), maximum: Math.max(...data) },
       validSampleCount: data.length, totalSampleCount: data.length, validSampleProportion: 1,
@@ -98,7 +102,7 @@ describe('shared evidence and independent contexts', () => {
       expect(engine.addFrame({ ...frame(engine, i, ...rows), view }).accepted).toBe(true)
     })
     const results = engine.snapshot(4)
-    expect(results).toHaveLength(11)
+    expect(results).toHaveLength(29)
     for (const result of results) {
       expect(result).toMatchObject({ validSampleCount: 1, totalSampleCount: 1, validationStatus: 'unvalidated',
         firstTimestampMs: views.indexOf(result.key.view as StandingView) })
@@ -121,7 +125,149 @@ describe('shared evidence and independent contexts', () => {
   })
 })
 
+describe('directed half-turns from measured landmarks', () => {
+  const view = 'left-lateral'
+  const point = (x: number, y: number) => ({ x, y, visibility: 1 })
+
+  // With a downward hip-to-knee segment, the knee turn and the ankle-to-knee
+  // inclination have the same direction. Keep the trunk vertical throughout.
+  function observe(width: number, height: number, dx: number, dy: number) {
+    const pose = []
+    pose[11] = point(0.5, 0.125)
+    pose[23] = point(0.5, 0.25)
+    pose[25] = point(0.5, 0.5)
+    pose[27] = point(0.5 - dx / width, 0.5 - dy / height)
+    return measureStandingObservations(view, { width, height }, pose)
+  }
+
+  it.each([[64, 64], [128, 64], [64, 256]])('rejects opposite oblique vectors at %i x %i in either order', (width, height) => {
+    const frameSize = { width, height }
+    for (const sign of [1, -1]) {
+      const engine = create(config, { ...session, frameSize })
+      const batches = [sign, -sign].map(s => observe(width, height, 10 * s, -16 * s))
+      batches.forEach((rows, i) => {
+        expect(engine.addFrame({ ...frame(engine, i, ...rows), view, frameSize }).accepted).toBe(true)
+      })
+      const ids = ['lower-leg-inclination', 'L10']
+      for (const time of [1, 100]) {
+        const snapshot = engine.snapshot(time).filter(r => r.key.view === view)
+        expect(snapshot.find(r => r.key.proxy === 'hip-shoulder')?.statistics?.median).toBe(0)
+        for (const id of ids) {
+          expect(snapshot.find(r => r.key.observationId === id)).toMatchObject({
+            availability: 'unavailable', reason: 'ambiguous-angular-span', statistics: null,
+            validSampleCount: 2, totalSampleCount: 2, validSampleProportion: 1,
+          })
+        }
+      }
+      const recovered = engine.snapshot(101).filter(r => r.key.view === view)
+      for (const id of ids) {
+        const row = recovered.find(r => r.key.observationId === id)
+        const last = batches[1].find(o => o.observationId === id)!.value
+        expect(row).toMatchObject({ availability: 'available', validSampleCount: 1, totalSampleCount: 1,
+          statistics: { minimum: last, maximum: last, median: last, medianAbsoluteDeviation: 0 } })
+      }
+    }
+  })
+
+  it('keeps smaller directed spans and full-range ankle and shoulder endpoints linear', () => {
+    const engine = start()
+    for (const [i, sign] of [1, -1].entries()) {
+      const pose = []
+      pose[11] = point(0.5, 0.5)
+      pose[12] = point(0.5, 0.5 + sign * 0.25)
+      pose[27] = point(0.5, 0.5)
+      pose[25] = point(0.5 + sign * 0.1875, 0.25)
+      pose[31] = point(0.5 + 0.1875, 0.5 - sign * 0.25)
+      const front = measureStandingObservations('anterior', session.frameSize, pose)
+      const side = measureStandingObservations(view, session.frameSize, pose)
+      expect(engine.addFrame(frame(engine, 2 * i, ...front)).accepted).toBe(true)
+      expect(engine.addFrame({ ...frame(engine, 2 * i + 1, ...side), view }).accepted).toBe(true)
+    }
+    const rows = engine.snapshot(3)
+    const lateral = rows.filter(r => r.key.view === view)
+    expect(lateral.find(r => r.key.proxy === 'ankle-knee')?.statistics)
+      .toMatchObject({ minimum: -45, maximum: 45, median: 0 })
+    expect(lateral.find(r => r.key.proxy === 'knee-ankle-foot-index')?.statistics)
+      .toMatchObject({ minimum: expect.closeTo(0), maximum: expect.closeTo(180), median: expect.closeTo(90) })
+    expect(rows.find(r => r.key.observationId === 'A05')?.statistics)
+      .toMatchObject({ minimum: -90, maximum: 90, median: 0 })
+  })
+
+  // Vary the second ankle's y coordinate by binary64 steps just above 0.5.
+  // Assert the measured spans themselves so rounding cannot hide a bad fixture.
+  it.each([[7, 3], [8, 4], [11, 5]])('resolves the cutoff at coordinate step %i (%i ULPs below 180)', (steps, gap) => {
+    const frameSize = { width: 64, height: 32 }
+    const engine = create(config, { ...session, frameSize })
+    const batches = [observe(64, 32, -16, 0), observe(64, 32, 16, -steps * 2 ** -48)]
+    batches.forEach((rows, i) => {
+      expect(engine.addFrame({ ...frame(engine, i, ...rows), view, frameSize }).accepted).toBe(true)
+    })
+    for (const id of ['lower-leg-inclination', 'L10']) {
+      const [a, b] = batches.map(rows => rows.find(row => row.observationId === id)!.value!)
+      expect(b - a).toBe(180 - gap * 2 ** -45)
+      const row = engine.snapshot(1).find(r => r.key.view === view && r.key.observationId === id)!
+      if (gap <= 4) expect(row.reason).toBe('ambiguous-angular-span')
+      else expect(row.statistics).toMatchObject({ minimum: a, maximum: b, median: (a + b) / 2 })
+    }
+  })
+})
+
 describe('time, capacity and session isolation', () => {
+  it('isolates an actual wrapping trunk segment from a stable same-side leg', () => {
+    const engine = start()
+    const view = 'right-lateral'
+    const point = (x: number, y: number) => ({ x, y, visibility: 1 })
+    for (const [i, x] of [0.499, 0.501].entries()) {
+      const pose = []
+      pose[12] = point(x, 0.5)
+      pose[24] = point(0.5, 0.25)
+      pose[26] = point(0.5, 0.625)
+      pose[28] = point(0.5, 0.75)
+      const rows = measureStandingObservations(view, session.frameSize, pose)
+      expect(engine.addFrame({ ...frame(engine, i, ...rows), view }).accepted).toBe(true)
+    }
+    const rows = engine.snapshot(1).filter(row => row.key.view === view)
+    expect(rows.find(row => row.key.proxy === 'hip-shoulder')?.reason).toBe('ambiguous-angular-span')
+    expect(rows.find(row => row.key.proxy === 'ankle-knee')?.statistics?.median).toBe(0)
+    expect(rows.find(row => row.key.proxy === 'knee-ankle-foot-index')?.reason).toBe('no-valid-samples')
+  })
+
+  it.each([[-179, 179], [-90, 90], [-180, 180]])('withholds ambiguous directed summaries at %s and %s', (a, b) => {
+    const engine = start()
+    for (const [i, value] of [a, b].entries()) {
+      engine.addFrame(frame(engine, i, reading(value), reading(value, 'A12'), {
+        ...reading(value), observationId: 'lower-leg-inclination', proxy: 'ankle-knee',
+        method: 'signed-vertical-inclination',
+      }))
+    }
+    const affected = engine.snapshot(1).filter(r => r.validSampleCount)
+    expect(affected).toHaveLength(2)
+    for (const row of affected) expect(row).toMatchObject({
+      statistics: null, reason: 'ambiguous-angular-span', availability: 'unavailable',
+      validSampleCount: 2, totalSampleCount: 2, validSampleProportion: 1, validationStatus: 'unvalidated',
+    })
+    expect(left(engine, 101).statistics?.median).toBe(b)
+  })
+
+  it('keeps ordinary directed samples and bounded included angles linear', () => {
+    const engine = start()
+    for (const [i, value] of [0, 180].entries()) {
+      engine.addFrame(frame(engine, i * 2, reading(177 + i * 2), {
+        ...reading(value ? 90 : -90), observationId: 'A05', proxy: 'shoulder', side: 'bilateral',
+        method: 'signed-horizontal-inclination',
+      }))
+      const ankle: StandingObservationResult = {
+        ...reading(value), view: 'left-lateral', observationId: 'ankle-included-angle',
+        proxy: 'knee-ankle-foot-index', method: 'included-image-angle',
+      }
+      engine.addFrame({ ...frame(engine, i * 2 + 1, ankle), view: 'left-lateral' })
+    }
+    const rows = engine.snapshot(3)
+    expect(left(engine, 3).statistics).toMatchObject({ median: 178, medianAbsoluteDeviation: 1 })
+    expect(rows.find(r => r.key.observationId === 'A05')?.statistics?.median).toBe(0)
+    expect(rows.find(r => r.key.observationId === 'ankle-included-angle' && r.key.side === 'left')?.statistics)
+      .toMatchObject({ median: 90, minimum: 0, maximum: 180 })
+  })
   // Adjacent representable times on either side of 100.2 ms.
   const tick = 2 ** -46
   it.each([

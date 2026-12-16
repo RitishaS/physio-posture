@@ -1,4 +1,5 @@
 import {
+  includedImageAngle, signedMidpointInclination, signedVerticalInclination,
   selectStandingSide, signedHorizontalInclination, signedJointDeviation, signedVerticalDifference,
   type FrameSize, type GeometryResult, type StandingLandmark,
 } from './geometry'
@@ -11,6 +12,8 @@ export type ObservationSide = 'bilateral' | 'left' | 'right'
 const knee = { proxy: 'hip-knee-ankle', method: 'signed-joint-deviation', unit: 'deg' } as const
 const shoulderHeight = { proxy: 'shoulder', method: 'signed-vertical-difference', unit: 'px' } as const
 const inclination = { method: 'signed-horizontal-inclination', unit: 'deg' } as const
+const allViews = ['anterior', 'posterior', 'left-lateral', 'right-lateral'] as const
+const vertical = { views: allViews, method: 'signed-vertical-inclination', unit: 'deg' } as const
 
 export const standingDefinitions = [
   { ids: ['A01'], views: ['anterior'], proxy: 'eye', ...inclination },
@@ -21,6 +24,13 @@ export const standingDefinitions = [
   { ids: ['L10', 'L11'], views: ['left-lateral', 'right-lateral'], ...knee },
   { ids: ['P02'], views: ['posterior'], ...shoulderHeight },
   { ids: ['P10'], views: ['posterior'], ...knee },
+  { ids: ['posterior-shoulder-inclination'], views: ['posterior'], proxy: 'shoulder', ...inclination },
+  { ids: ['posterior-hip-inclination'], views: ['posterior'], proxy: 'hip', ...inclination },
+  { ids: ['trunk-inclination'], proxy: 'hip-shoulder', ...vertical },
+  { ids: ['ear-shoulder-inclination'], proxy: 'shoulder-ear', ...vertical },
+  { ids: ['lower-leg-inclination'], proxy: 'ankle-knee', ...vertical },
+  { ids: ['ankle-included-angle'], views: ['left-lateral', 'right-lateral'],
+    proxy: 'knee-ankle-foot-index', method: 'included-image-angle', unit: 'deg' },
 ] as const
 
 type Definition = typeof standingDefinitions[number]
@@ -43,12 +53,38 @@ export type StandingObservationResult = {
 )
 
 function sidesFor(definition: Definition, view: string): readonly ObservationSide[] {
-  if (definition.proxy !== 'hip-knee-ankle') return ['bilateral']
   if (definition.views.some(v => v === view)) {
     if (view === 'left-lateral') return ['left']
     if (view === 'right-lateral') return ['right']
   }
-  return ['left', 'right']
+  return definition.proxy === 'hip-knee-ankle' || definition.proxy === 'ankle-knee' ||
+    definition.proxy === 'knee-ankle-foot-index' ? ['left', 'right'] : ['bilateral']
+}
+
+const geometricLabels = {
+  shoulder: 'Shoulder-line inclination',
+  hip: 'Hip-line inclination',
+  'shoulder-ear': 'Ear-to-shoulder inclination',
+  'hip-shoulder': 'Trunk inclination',
+  'hip-knee-ankle': 'Knee deviation',
+  'ankle-knee': 'Lower-leg inclination',
+  'knee-ankle-foot-index': 'Ankle included angle',
+} as const
+
+// One entry per physical channel. Retain the first existing ID as the lookup
+// key; its name or the angle's sign never selects a clinical finding.
+export function standingDisplayCatalogue(view: StandingView) {
+  return standingDefinitions.flatMap(definition => {
+    if (definition.unit !== 'deg' || definition.proxy === 'eye' || !definition.views.some(v => v === view)) return []
+    const label = geometricLabels[definition.proxy]
+    return sidesFor(definition, view).map(side => ({
+      label,
+      observationId: definition.ids[0], sharedObservationIds: [...definition.ids],
+      view, side, proxy: definition.proxy, method: definition.method, unit: definition.unit,
+      projection: 'image-plane' as const, validationStatus: 'unvalidated' as const,
+      interpretation: 'geometric-proxy' as const,
+    }))
+  })
 }
 
 /**
@@ -75,12 +111,22 @@ export function measureStandingObservations(
   }
 
   function calculate(definition: Definition, side: ObservationSide): Geometry {
-    if (definition.proxy === 'hip-knee-ankle') {
-      const { hip, knee, ankle } = legs[side === 'left' ? 'left' : 'right']
-      return signedJointDeviation(size, hip, knee, ankle)
+    const { proxy } = definition
+    if (proxy === 'hip-shoulder' || proxy === 'shoulder-ear') {
+      const lower = proxy === 'hip-shoulder' ? 'hip' : 'shoulder'
+      const upper = proxy === 'hip-shoulder' ? 'shoulder' : 'ear'
+      if (side !== 'bilateral') return signedVerticalInclination(size, legs[side][lower], legs[side][upper])
+      return signedMidpointInclination(size,
+        [legs.left[lower], legs.right[lower]], [legs.left[upper], legs.right[upper]])
     }
-    const a = legs.left[definition.proxy]
-    const b = legs.right[definition.proxy]
+    if (proxy === 'hip-knee-ankle' || proxy === 'ankle-knee' || proxy === 'knee-ankle-foot-index') {
+      const leg = legs[side === 'left' ? 'left' : 'right']
+      if (proxy === 'ankle-knee') return signedVerticalInclination(size, leg.ankle, leg.knee)
+      if (proxy === 'knee-ankle-foot-index') return includedImageAngle(size, leg.knee, leg.ankle, leg.footIndex)
+      return signedJointDeviation(size, leg.hip, leg.knee, leg.ankle)
+    }
+    const a = legs.left[proxy]
+    const b = legs.right[proxy]
     return definition.method === 'signed-vertical-difference'
       ? signedVerticalDifference(size, a, b)
       : signedHorizontalInclination(size, a, b)

@@ -1,4 +1,4 @@
-import { jointAngleLandmarkIndices, type Point2D } from '../pose/jointAngles'
+import { calculateImageAngle2D, jointAngleLandmarkIndices, type Point2D } from '../pose/jointAngles'
 import { evaluateMeasurementQuality, type MeasurementQualityFailure } from '../pose/measurementQuality'
 
 // Always pass normalized detector coordinates before display mirroring or cropping.
@@ -66,6 +66,50 @@ function pair(frame: FrameSize, a: StandingLandmark, b: StandingLandmark) {
   const checked = validate(frame, a, b)
   if (checked.status === 'unavailable') return checked
   return segment(checked.points[0], checked.points[1], frame)
+}
+
+// From image up towards image right, (-180, 180]. Canonicalize straight down
+// so signed zero in the horizontal component cannot select a different branch.
+function vertical(vector: Segment | Unavailable): GeometryResult<'deg'> {
+  if (vector.status === 'unavailable') return vector
+  const value = Math.atan2(vector.x || 0, -vector.y) * 180 / Math.PI
+  return { status: 'available', value: value === -180 ? 180 : value, unit: 'deg' }
+}
+
+export function signedVerticalInclination(frame: FrameSize, lower: StandingLandmark, upper: StandingLandmark) {
+  return vertical(pair(frame, lower, upper))
+}
+
+type BilateralPair = readonly [StandingLandmark, StandingLandmark]
+
+/** Construct neither midpoint until both complete source pairs pass quality checks. */
+export function signedMidpointInclination(frame: FrameSize, lower: BilateralPair, upper: BilateralPair) {
+  const base = validate(frame, ...lower)
+  if (base.status === 'unavailable') return base
+  const top = validate(frame, ...upper)
+  if (top.status === 'unavailable') return top
+  for (const { points } of [base, top]) {
+    const span = segment(points[0], points[1], frame)
+    if (span.status === 'unavailable') return span
+  }
+  function midpoint([a, b]: Point2D[]) {
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+  }
+  return vertical(segment(midpoint(base.points), midpoint(top.points), frame))
+}
+
+/** Unsigned angle at B in intrinsic pixels, [0, 180]. No ROM interpretation. */
+export function includedImageAngle(
+  frame: FrameSize, a: StandingLandmark, b: StandingLandmark, c: StandingLandmark,
+): GeometryResult<'deg'> {
+  const checked = validate(frame, a, b, c)
+  if (checked.status === 'unavailable') return checked
+  const [start, vertex, end] = checked.points
+  const angle = calculateImageAngle2D(start, vertex, end, frame.width, frame.height)
+  if (angle.status === 'available') return { status: 'available', value: angle.degrees, unit: 'deg' }
+  if (angle.reason === 'missing-landmark') return unavailable('missing-image-landmark')
+  if (angle.reason === 'non-finite-coordinate') return unavailable('non-finite-image-coordinate')
+  return unavailable(angle.reason)
 }
 
 /** Ordered A to B, typically anatomical left to right. Positive when B is lower.

@@ -42,7 +42,7 @@ export type StandingTemporalResult = {
 } & (
   | { availability: 'available'; reason: null; statistics: StandingTemporalStatistics }
   | { availability: 'unavailable'; reason: 'no-samples' | 'no-valid-samples' | 'insufficient-valid-samples'
-      | 'non-finite-calculation'; statistics: null }
+      | 'non-finite-calculation' | 'ambiguous-angular-span'; statistics: null }
 )
 
 export type FrameAcceptance =
@@ -103,6 +103,11 @@ function median(sorted: number[]) {
   return Number.isFinite(sum) ? sum / 2 : a / 2 + b / 2
 }
 
+// Binary64 spacing at 180 degrees is 2^(7-52). Allow four such steps for
+// rounding in two atan2-to-degree conversions and the final subtraction.
+// This guard affects only the comparison, never the stored measurements.
+const halfTurnRoundoff = 4 * 2 ** -45
+
 function summarize(channel: Channel, frames: SampleFrame[], minimum: number): StandingTemporalResult {
   const applicable = frames.filter(frame => frame.view === channel.key.view)
   const values = applicable.flatMap(frame => frame.values.get(channel) ?? []).sort((a, b) => a - b)
@@ -119,6 +124,14 @@ function summarize(channel: Channel, frames: SampleFrame[], minimum: number): St
   if (values.length < minimum) {
     const reason = !applicable.length ? 'no-samples' : !values.length ? 'no-valid-samples' : 'insufficient-valid-samples'
     return { ...counts, availability: 'unavailable', reason, statistics: null }
+  }
+  // Directed angles wrap at +/-180. Only publish linear summaries inside
+  // one unambiguous half-turn. Retain every sample and its count until expiry.
+  // Included angles and horizontal inclinations have distinct, bounded endpoints.
+  const directed = channel.key.method === 'signed-vertical-inclination' ||
+    channel.key.method === 'signed-joint-deviation'
+  if (directed && values[values.length - 1] - values[0] >= 180 - halfTurnRoundoff) {
+    return { ...counts, availability: 'unavailable', reason: 'ambiguous-angular-span', statistics: null }
   }
   const center = median(values)
   const mad = median(values.map(value => Math.abs(value - center)).sort((a, b) => a - b))

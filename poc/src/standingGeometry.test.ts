@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  signedVerticalInclination, signedMidpointInclination, includedImageAngle,
   selectStandingSide, signedHorizontalInclination, signedJointDeviation, signedVerticalDifference,
   type StandingLandmark,
 } from '../../shared/standing/geometry'
@@ -12,6 +13,33 @@ const bottom = point(0.5, 0.75)
 const degrees = (value: number) => ({ status: 'available', value, unit: 'deg' })
 const pixels = (value: number) => ({ status: 'available', value, unit: 'px' })
 const unavailable = (reason: string) => ({ status: 'unavailable', reason })
+
+describe('Standing segment and included angles in intrinsic pixels', () => {
+  it.each([
+    [0.5, 0.25, 0], [0.625, 0.25, 45], [0.375, 0.25, -45],
+    [0.75, 0.5, 90], [0.25, 0.5, -90], [0.5, 0.75, 180],
+    [0.625, 0.75, 135], [0.375, 0.75, -135],
+  ])('inclination towards (%s, %s) is %s degrees', (x, y, angle) => {
+    expect(signedVerticalInclination({ width: 800, height: 400 }, center, point(x, y))).toEqual(degrees(angle))
+  })
+
+  it('rejects zero spans and coincident midpoints', () => {
+    expect(signedVerticalInclination(square, center, center)).toEqual(unavailable('degenerate-vector'))
+    expect(signedMidpointInclination(square, [top, top], [center, bottom])).toEqual(unavailable('degenerate-vector'))
+    expect(signedMidpointInclination(square, [top, bottom], [bottom, top])).toEqual(unavailable('degenerate-vector'))
+  })
+
+  it('uses an unsigned included angle at the middle landmark', () => {
+    for (const x of [0.375, 0.625]) {
+      const angle = includedImageAngle({ width: 800, height: 400 }, top, center, point(x, 0.75))
+      expect(angle.status === 'available' && angle.value).toBeCloseTo(135)
+    }
+    expect(includedImageAngle(square, top, center, bottom)).toEqual(degrees(180))
+    expect(includedImageAngle(square, top, center, top)).toEqual(degrees(0))
+    expect(includedImageAngle(square, center, center, top)).toEqual(unavailable('degenerate-vector'))
+    expect(includedImageAngle(square, top, center, center)).toEqual(unavailable('degenerate-vector'))
+  })
+})
 
 describe('ordered image-plane measurements', () => {
   it.each([
