@@ -25,6 +25,12 @@ def standing_revisions(clinician_id, patient_id):
     )
 
 
+def latest_standing_revision(database: Session, assessment_id: UUID) -> StandingRevisionRecord | None:
+    return database.scalar(select(StandingRevisionRecord).where(
+        StandingRevisionRecord.assessment_id == assessment_id,
+    ).order_by(StandingRevisionRecord.number.desc()).limit(1))
+
+
 def patient_directory(database: Session, clinician_id: UUID, search: PatientSearch):
     directory = select(Patient).where(Patient.clinician_id == clinician_id)
     if search.query:

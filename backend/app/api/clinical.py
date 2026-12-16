@@ -15,9 +15,9 @@ from app.clinical_auth import (
     PASSWORD_HASHER, SESSION_COOKIE, ActiveClinician, csrf_token, current_clinician, require_origin, secure_transport,
     session_hash,
 )
-from app.clinical_patients import patient_assessments, patient_directory
+from app.clinical_patients import latest_standing_revision, patient_assessments, patient_directory
 from app.db import database_session
-from app.models.assessment import StandingAssessment, StandingRevisionRecord
+from app.models.assessment import StandingAssessment
 from app.models.clinical import (
     ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, PatientSelfAssessment, StandingCapture,
 )
@@ -151,9 +151,7 @@ def get_saved_standing_assessment(
     ))
     if assessment is None:
         raise HTTPException(status_code=404, detail="Standing assessment not found.")
-    revision = database.scalar(select(StandingRevisionRecord).where(
-        StandingRevisionRecord.assessment_id == assessment_id,
-    ).order_by(StandingRevisionRecord.number.desc()).limit(1))
+    revision = latest_standing_revision(database, assessment_id)
     if revision is None:
         raise HTTPException(status_code=404, detail="Standing assessment not found.")
     return to_result(assessment, revision)

@@ -149,8 +149,22 @@ def test_reads_latest_saved_standing_revision_without_a_live_capture(postgres, a
     assert client.get(path).json() == saved.json()
     assert client.get(path.replace(str(access.patient_id), str(uuid4()))).status_code == 404
     assert client.get(path.replace(str(assessment_id), str(uuid4()))).status_code == 404
+    report_path = f"/api/clinician/assessment-reports/{assessment_id}"
+    report = client.get(report_path)
+    assert report.status_code == 200
+    assert report.json()["revision"] == 2
+    sections = {section["title"]: section for section in report.json()["sections"]}
+    assert sections["Patient information"]["fields"][0]["value"] == "Fixture Patient"
+    assert [item["value"] for item in sections["Assessment results"]["groups"][0]["fields"]] == [
+        "Unavailable - occluded", "0 deg", "visible",
+    ]
+    assert client.get(report_path + "/pdf", params={"kind": "standing", "revision": 2}).content.startswith(b"%PDF-")
     application.dependency_overrides[current_clinician] = lambda: SimpleNamespace(id=uuid4())
     assert client.get(path).status_code == 404
+    assert client.get(report_path).status_code == 404
+    assert client.get(report_path + "/pdf", params={"kind": "standing", "revision": 2}).status_code == 404
+    del application.dependency_overrides[current_clinician]
+    assert client.get(report_path).status_code == 401
 
 
 def test_round_trip_and_finalized_revision_history(postgres, authorized):

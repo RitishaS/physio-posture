@@ -1,11 +1,13 @@
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
+from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
 from app.clinical_auth import ActiveClinician, current_clinician
@@ -174,6 +176,30 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     }).status_code == 409
     assert client.delete(f"/api/clinician/standing/captures/{capture_id}").status_code == 204
     assert client.get(f"{ROOT}/{execution_id}").json() == finalized.json()
+
+    report_path = f"/api/clinician/assessment-reports/{execution_id}"
+    report = client.get(report_path, params={"kind": "full"})
+    assert report.status_code == 200, report.text
+    sections = {section["title"]: section for section in report.json()["sections"]}
+    assert {item["label"]: item["value"] for item in sections["Patient information"]["fields"]} == {
+        "Patient name": "Synthetic Patient", "Patient ID": str(patient_id),
+        "Age at assessment": f"{datetime.now(UTC).year - 2000} years", "Gender": "Not recorded",
+        "Height": "Not recorded", "Weight": "Not recorded",
+    }
+    assert "no posture images" in sections["Posture images"]["message"]
+    notes = sections["Clinical review"]["groups"][0]["fields"]
+    assert [item["value"] for item in notes] == ["Visibility was interrupted."]
+    assert client.get(report_path + "/pdf", params={"kind": "full", "revision": 1}).status_code == 409
+    pdf = client.get(report_path + "/pdf", params={"kind": "full", "revision": finalized.json()["revision"]})
+    assert pdf.status_code == 200, pdf.text if pdf.status_code != 200 else ""
+    assert pdf.headers["Content-Type"] == "application/pdf"
+    assert pdf.headers["Content-Disposition"] == f'attachment; filename="assessment-{execution_id}.pdf"'
+    assert pdf.headers["Cache-Control"] == "no-store"
+    content = "\n".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+    for expected in ("Synthetic Patient", str(patient_id), "8.25° (unverified)", "Visibility was interrupted.",
+                     "Final approval date and time", "Maximum detected landmarks", "31", "Unavailable"):
+        assert expected in content
+    assert client.get(report_path, params={"kind": "standing"}).status_code == 404
 
     standing_id = uuid4()
     with Session(postgres) as database, database.begin():

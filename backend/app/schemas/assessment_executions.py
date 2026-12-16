@@ -11,6 +11,14 @@ PreviewAngle = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le
 AngleName = Literal["shoulder", "hip", "trunk"]
 
 
+def supported_preview_angles(assessment_id: str) -> tuple[AngleName, ...]:
+    if assessment_id in ("posture-left", "posture-right"):
+        return ("trunk",)
+    if assessment_id in ("posture-anterior", "posture-posterior"):
+        return ("shoulder", "hip", "trunk")
+    return ()
+
+
 class AssessmentExecutionStart(Payload):
     execution_id: UUID
     patient_id: UUID
@@ -48,9 +56,7 @@ class AssessmentStepResult(AssessmentStep):
         ):
             raise ValueError("Completed steps require an unavailable result reason.")
         if self.preview_angles:
-            supported = {"trunk"} if self.assessment_id in ("posture-left", "posture-right") else (
-                {"trunk", "shoulder", "hip"} if self.assessment_id in ("posture-anterior", "posture-posterior") else set()
-            )
+            supported = set(supported_preview_angles(self.assessment_id))
             if self.status != "completed" or not self.detected_samples or not self.preview_angles.keys() <= supported:
                 raise ValueError("Preview angles require a completed hold and supported geometry for this view.")
         return self
