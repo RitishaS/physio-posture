@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, useLocation } from 'react-router'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 import Brand from '../branding/Brand'
+import { clinicalApi, ClinicalError } from '../../features/auth/clinicalApi'
 import './Sidebar.css'
 
 const items = [
@@ -12,13 +13,51 @@ const items = [
 
 export default function Sidebar() {
   const [expanded, setExpanded] = useState(false)
+  const [profile, setProfile] = useState<{
+    email?: string
+    csrf?: string
+    error?: boolean
+    loading: boolean
+    signingOut?: boolean
+  }>({ loading: true })
   const toggle = useRef<HTMLButtonElement>(null)
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   useEffect(() => setExpanded(false), [pathname])
+
+  useEffect(() => {
+    const request = new AbortController()
+    void clinicalApi.session(request.signal).then(session => {
+      if (!request.signal.aborted) setProfile({ email: session.email, csrf: session.csrf_token, loading: false })
+    }).catch(error => {
+      if (!request.signal.aborted) setProfile({
+        loading: false,
+        error: !(error instanceof ClinicalError && (error.status === 401 || error.status === 403)),
+      })
+    })
+    return () => request.abort()
+  }, [])
 
   function closeMenu() {
     setExpanded(false)
     toggle.current?.focus()
+  }
+
+  async function signOut() {
+    if (!profile.csrf || profile.signingOut) return
+    setProfile(current => ({ ...current, signingOut: true, error: false }))
+    try {
+      await clinicalApi.logout(profile.csrf)
+      setProfile({ loading: false })
+      navigate('/login', { replace: true })
+    } catch (error) {
+      if (error instanceof ClinicalError && error.status === 401) {
+        setProfile({ loading: false })
+        navigate('/login', { replace: true })
+      } else {
+        setProfile(current => ({ ...current, signingOut: false, error: true }))
+      }
+    }
   }
 
   return (
@@ -51,6 +90,19 @@ export default function Sidebar() {
           )
         })}
       </nav>
+      <section className="sidebar-profile" aria-label="Doctor profile">
+        <h2>Doctor profile</h2>
+        {profile.loading ? <p role="status">Checking sign-in…</p> :
+          profile.email ? <>
+            <p className="sidebar-profile-email">{profile.email}</p>
+            <button type="button" className="sidebar-profile-action" disabled={profile.signingOut}
+              onClick={() => void signOut()}>{profile.signingOut ? 'Signing out…' : 'Sign out'}</button>
+            {profile.error && <p role="alert">Sign-out failed. Try again.</p>}
+          </> : <>
+            {profile.error && <p role="alert">Profile details could not be loaded.</p>}
+            <Link className="sidebar-profile-action" to="/login">Sign in</Link>
+          </>}
+      </section>
     </header>
   )
 }

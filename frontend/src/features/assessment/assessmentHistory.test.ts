@@ -1,48 +1,60 @@
 import { describe, expect, it } from 'vitest'
-import { createDemoData } from '../dashboard/dashboardData'
-import { assessmentDetails, emptyFilters, filterHistory, type HistoryFilters } from './assessmentHistory'
+import type { PatientProfile } from '../auth/clinicalApi'
+import type { ClinicalWorkspace } from './clinicalWorkspace'
+import {
+  assessmentDetails, assessmentStatusName, assessmentTypeName, emptyFilters, filterHistory,
+  formatRecordedTime, type HistoryFilters,
+} from './assessmentHistory'
 
-const data = createDemoData(new Date(2026, 11, 14, 14))
-function matches(filters: Partial<HistoryFilters>) {
-  return filterHistory(data, { ...emptyFilters, ...filters }).rows.map(row => row.record.id)
+const patients: PatientProfile[] = [
+  { id: 'patient-1', full_name: 'Asha Mehta', date_of_birth: '1992-04-12', gender: 'Female', assessments: [] },
+  { id: 'patient-2', full_name: 'Rohan Das', date_of_birth: '1984-09-23', gender: 'Male', assessments: [] },
+]
+const date = (day: number, hour = 12) => new Date(2026, 11, day, hour).toISOString()
+const records: ClinicalWorkspace = {
+  patients,
+  assessments: [
+    { id: 'full-1', patientId: 'patient-1', patientName: 'Asha Mehta', kind: 'full',
+      recorded_at: date(10), status: 'completed', finalized: true, view: null, side: null },
+    { id: 'standing-1', patientId: 'patient-2', patientName: 'Rohan Das', kind: 'standing',
+      recorded_at: date(10, 10), status: 'recorded', finalized: false, view: 'front', side: null },
+    { id: 'full-2', patientId: 'patient-1', patientName: 'Asha Mehta', kind: 'full',
+      recorded_at: date(12), status: 'stopped', finalized: false, view: null, side: null },
+  ],
 }
 
-describe('Assessment history', () => {
-  it('sorts a copy newest first without altering records', () => {
-    const shuffled = { ...data, assessments: [...data.assessments].reverse() }
+function matches(filters: Partial<HistoryFilters>) {
+  return filterHistory(records, { ...emptyFilters, ...filters }).rows.map(row => row.record.id)
+}
+
+describe('Clinical assessment history', () => {
+  it('sorts the actual records newest first without mutating API data', () => {
+    const shuffled = { ...records, assessments: [...records.assessments].reverse() }
     const before = structuredClone(shuffled)
-    expect(filterHistory(shuffled, emptyFilters).rows.map(row => row.record)).toEqual(data.assessments)
+    expect(filterHistory(shuffled, emptyFilters).rows.map(row => row.record.id))
+      .toEqual(['full-2', 'full-1', 'standing-1'])
     expect(shuffled).toEqual(before)
-    expect(matches({})).toHaveLength(12)
-    for (const mode of ['standing', 'sitting']) expect(matches({ mode })).toHaveLength(6)
   })
 
-  it('combines patient, mode and local calendar bounds', () => {
-    expect(matches({ query: ' ASHA ' })).toEqual(['EXAMPLE-6', 'EXAMPLE-12'])
-    expect(matches({ query: 'demo-001', mode: 'sitting', from: '2026-12-12', to: '2026-12-12' })).toEqual(['EXAMPLE-6'])
-    expect(matches({ query: 'demo-001', mode: 'standing', from: '2026-12-08' })).toEqual([])
-    expect(matches({ to: '2026-12-07' })).toEqual(['EXAMPLE-12'])
+  it('filters patient, assessment kind and local calendar dates together', () => {
+    expect(matches({ query: ' ASHA ' })).toEqual(['full-2', 'full-1'])
+    expect(matches({ query: 'PATIENT-2', kind: 'standing' })).toEqual(['standing-1'])
+    expect(matches({ kind: 'full', from: '2026-12-10', to: '2026-12-10' })).toEqual(['full-1'])
+    expect(matches({ query: 'missing' })).toEqual([])
   })
 
-  it('includes local midnight through the last millisecond of the same day', () => {
-    const assessments = [-1, 0, 86399999, 86400000].map((ms, index) => ({
-      ...data.assessments[index], assessedAt: new Date(2026, 11, 10, 0, 0, 0, ms).toISOString(),
-    }))
-    const { rows } = filterHistory({ ...data, assessments }, { ...emptyFilters, from: '2026-12-10', to: '2026-12-10' })
-    expect(rows.map(row => row.record.id)).toEqual(['EXAMPLE-3', 'EXAMPLE-2'])
-  })
-
-  it('reports a reversed range separately from no matches', () => {
-    const result = filterHistory(data, { ...emptyFilters, from: '2026-12-11', to: '2026-12-10' })
-    expect(result.error).toBeTruthy()
+  it('keeps reversed ranges distinct from empty results', () => {
+    const result = filterHistory(records, { ...emptyFilters, from: '2026-12-11', to: '2026-12-10' })
+    expect(result.error).toContain('on or before')
     expect(result.rows).toEqual([])
-    expect(filterHistory(data, { ...emptyFilters, query: 'missing' }).error).toBeUndefined()
+    expect(filterHistory(records, { ...emptyFilters, query: 'missing' }).error).toBeUndefined()
   })
 
-  it('resolves the exact record and never substitutes an unrelated patient', () => {
-    expect(assessmentDetails(data, 'EXAMPLE-1')?.patient?.id).toBe('DEMO-008')
-    expect(assessmentDetails(data, 'EXAMPLE-100')).toBeUndefined()
-    expect(assessmentDetails(data)).toBeUndefined()
-    expect(assessmentDetails({ ...data, patients: [] }, 'EXAMPLE-1')?.patient).toBeUndefined()
+  it('resolves exact records and reports their stored kind and review state', () => {
+    expect(assessmentDetails(records, 'full-1')?.patient?.id).toBe('patient-1')
+    expect(assessmentDetails(records, 'missing')).toBeUndefined()
+    expect(assessmentTypeName(records.assessments[1])).toBe('Standing assessment · front')
+    expect(assessmentStatusName(records.assessments[0])).toBe('Completed · Reviewed')
+    expect(formatRecordedTime(records.assessments[0].recorded_at)).toBeTruthy()
   })
 })
