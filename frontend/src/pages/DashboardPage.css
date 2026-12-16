@@ -11,7 +11,7 @@
   gap: var(--space-3);
 }
 .dashboard-heading { justify-content: space-between; }
-#demo-note {
+#dashboard-note {
   background: var(--color-beige);
   color: var(--color-text-primary);
   padding: var(--space-1) var(--space-3);
@@ -19,6 +19,8 @@
   font-size: .8125rem;
   font-weight: 500;
 }
+.dashboard-message { padding: var(--space-4) var(--space-5); }
+.dashboard-message p { margin-bottom: var(--space-2); }
 .dashboard-surface {
   background: var(--color-surface);
   box-shadow: var(--shadow-surface);

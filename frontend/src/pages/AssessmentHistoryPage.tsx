@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { useDemoData } from '../features/demo/DemoDataProvider'
-import { emptyFilters, filterHistory, formatRecordedTime } from '../features/assessment/assessmentHistory'
-import { postureNames } from '../features/dashboard/dashboardData'
+import {
+  assessmentStatusName, assessmentTypeName, emptyFilters, filterHistory, formatRecordedTime,
+} from '../features/assessment/assessmentHistory'
+import { useClinicalWorkspace } from '../features/assessment/clinicalWorkspace'
 
 export default function AssessmentHistoryPage({ reports = false }: { reports?: boolean }) {
-  const { data } = useDemoData()
+  const { data, error: loadError, loading, retry } = useClinicalWorkspace()
   const [filters, setFilters] = useState(emptyFilters)
-  const { rows, error } = filterHistory(data, filters)
+  const { rows, error } = data ? filterHistory(data, filters) : { rows: [], error: undefined }
   function control(key: keyof typeof emptyFilters) {
     return {
       id: 'history-' + key, value: filters[key],
@@ -15,45 +16,54 @@ export default function AssessmentHistoryPage({ reports = false }: { reports?: b
         setFilters({ ...filters, [key]: event.target.value }),
     }
   }
-  const action = reports ? 'Preview Demo Report' : 'View Details'
+  const action = reports ? 'Open report preview' : 'View Details'
   return <div className={'patients history-page' + (reports ? ' reports-page' : '')}>
-    <header className="patient-bar"><h1>{reports ? 'Reports' : 'Assessment History'}</h1><span className="preview-badge">Demo data only</span></header>
-    {reports && <p>Choose an assessment to preview its report. No PDF files have been generated.</p>}
-    {!data.assessments.length ? <p role="status">{reports ? 'No assessments available for preview.' : 'No assessments yet.'}</p> :
-      <section className="patient-panel roster" aria-label="Assessment records">
-        <div className="history-filters">
-          <label>Patient name or ID<input {...control('query')} type="search" autoComplete="off" placeholder="Search patients" /></label>
-          <label>Assessment type<select {...control('mode')}>
-            <option value="">All types</option>
-            {Object.entries(postureNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-          </select></label>
-          {(['from', 'to'] as const).map(key => <label key={key}>{key === 'from' ? 'From date' : 'To date'}
-            <input {...control(key)} type="date" aria-invalid={error ? true : undefined}
-              aria-describedby={error ? 'range-error' : undefined} />
-          </label>)}
-          <button className="patient-clear" onClick={() => setFilters(emptyFilters)}>Clear filters</button>
-        </div>
-        {error ? <p role="alert" id="range-error">{error}</p> :
-          <p role="status">{rows.length ? rows.length + (rows.length === 1 ? ' assessment' : ' assessments') + ' · Newest first'
-            : 'No matching assessments. Try another search or clear filters.'}</p>}
-        {!!rows.length && <table className="patient-table" role="table" aria-label={reports ? 'Report previews' : 'Assessment history'}>
-          <thead role="rowgroup"><tr role="row">
-            {['Patient ID', 'Name', 'Type', 'Date and time', reports ? 'Report availability' : 'Action'].map(label =>
-              <th key={label} role="columnheader" scope="col">{label}</th>)}
-          </tr></thead>
-          <tbody role="rowgroup">{rows.map(({ record, patient }) =>
-            <tr key={record.id} role="row">
-              <td role="cell">{record.patientId}</td>
-              <th scope="row" role="rowheader">{patient?.fullName ?? 'Patient unavailable'}</th>
-              <td role="cell">{postureNames[record.mode]}</td>
-              <td role="cell"><time dateTime={record.assessedAt}>{formatRecordedTime(record.assessedAt)}</time></td>
-              <td role="cell">{reports && !patient ? 'Unavailable' : <>
-                {reports && <span className="report-status">Preview only</span>}
-                <Link to={(reports ? '/reports/' : '/history/') + record.id}
-                  aria-label={action + ' for ' + record.patientId + ', ' + record.id}>{action} →</Link>
-              </>}</td>
-            </tr>)}</tbody>
-        </table>}
-      </section>}
+    <header className="patient-bar"><h1>{reports ? 'Reports' : 'Assessment History'}</h1></header>
+    {reports && <p>Choose an assessment record to review its available details.</p>}
+    {loading && <p role="status">Loading clinical records…</p>}
+    {loadError !== undefined && <section className="patient-panel">
+      <p role="alert">{loadError === 401 || loadError === 403 ? 'Sign in to view clinical records.' :
+        'Clinical records could not be loaded.'}</p>
+      {loadError === 401 || loadError === 403
+        ? <Link className="patient-button primary" to="/login">Sign in</Link>
+        : <button className="patient-button" type="button" onClick={retry}>Retry</button>}
+    </section>}
+    {data && !data.assessments.length && <p role="status">No assessment records found.</p>}
+    {data && !!data.assessments.length && <section className="patient-panel roster" aria-label="Assessment records">
+      <div className="history-filters">
+        <label>Patient name or ID<input {...control('query')} type="search" autoComplete="off" placeholder="Search patients" /></label>
+        <label>Assessment type<select {...control('kind')}>
+          <option value="">All types</option>
+          <option value="full">Full assessment</option>
+          <option value="standing">Standing assessment</option>
+        </select></label>
+        {(['from', 'to'] as const).map(key => <label key={key}>{key === 'from' ? 'From date' : 'To date'}
+          <input {...control(key)} type="date" aria-invalid={error ? true : undefined}
+            aria-describedby={error ? 'range-error' : undefined} />
+        </label>)}
+        <button className="patient-clear" type="button" onClick={() => setFilters(emptyFilters)}>Clear filters</button>
+      </div>
+      {error ? <p role="alert" id="range-error">{error}</p> :
+        <p role="status">{rows.length ? rows.length + (rows.length === 1 ? ' assessment' : ' assessments') + ' · Newest first'
+          : 'No matching assessments. Try another search or clear filters.'}</p>}
+      {!!rows.length && <table className="patient-table" role="table" aria-label={reports ? 'Reports' : 'Assessment history'}>
+        <thead role="rowgroup"><tr role="row">
+          {['Patient ID', 'Name', 'Type', 'Date and time', reports ? 'Report' : 'Action'].map(label =>
+            <th key={label} role="columnheader" scope="col">{label}</th>)}
+        </tr></thead>
+        <tbody role="rowgroup">{rows.map(({ record, patient }) =>
+          <tr key={record.id} role="row">
+            <td role="cell">{record.patientId}</td>
+            <th scope="row" role="rowheader">{patient?.full_name ?? record.patientName}</th>
+            <td role="cell">{assessmentTypeName(record)}</td>
+            <td role="cell"><time dateTime={record.recorded_at}>{formatRecordedTime(record.recorded_at)}</time></td>
+            <td role="cell">
+              {reports && <span className="report-status">{assessmentStatusName(record)}</span>}
+              <Link to={(reports ? '/reports/' : '/history/') + record.id}
+                aria-label={action + ' for ' + record.patientId + ', ' + record.id}>{action} →</Link>
+            </td>
+          </tr>)}</tbody>
+      </table>}
+    </section>}
   </div>
 }

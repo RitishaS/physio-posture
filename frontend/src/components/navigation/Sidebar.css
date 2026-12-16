@@ -1,10 +1,116 @@
 .sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
   padding: var(--space-8) var(--space-4);
   background: var(--color-surface);
   border-right: 1px solid var(--color-border);
 }
 .sidebar .brand { padding-inline: var(--space-3); }
 .sidebar nav { margin-top: var(--space-12); }
+.sidebar-profile {
+  margin-top: auto;
+  padding: var(--space-4) var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+}
+.sidebar-profile-card {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-background);
+  box-shadow: var(--shadow-surface);
+}
+.sidebar-profile-identity { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.sidebar-profile-avatar {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 2.5rem;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.sidebar-profile-copy { min-width: 0; }
+.sidebar-profile h2 { margin: 0; font-size: .875rem; letter-spacing: -.01em; }
+.sidebar-profile-name {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-primary);
+  font-size: .8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.sidebar-profile-email {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+  font-size: .75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.sidebar-profile-message { margin: 0; font-size: .75rem; }
+.sidebar-profile-form { display: grid; gap: var(--space-2); min-width: 0; }
+.sidebar-profile-form label { font-size: .75rem; font-weight: 500; }
+.sidebar-profile-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: .875rem;
+}
+.sidebar-profile-form input:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.sidebar-profile-form-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
+.sidebar-profile-edit {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: .75rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.sidebar-profile-edit:hover { color: var(--color-primary-hover); }
+.sidebar-profile-edit:disabled { cursor: wait; opacity: .7; }
+.sidebar-profile-edit:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.sidebar-profile-action {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.sidebar-profile-action:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
+}
+button.sidebar-profile-action:disabled { cursor: wait; opacity: .7; }
+.sidebar-profile-action:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 .sidebar nav a, .nav-unavailable, .menu-toggle {
   display: flex;
   align-items: center;
@@ -28,6 +134,7 @@
 @media (max-width: 899px) {
   .sidebar {
     display: flex;
+    flex-direction: row;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
@@ -46,4 +153,11 @@
   .menu-toggle:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
   .sidebar nav { flex-basis: 100%; margin-top: var(--space-3); }
   .menu-toggle[aria-expanded="false"] + nav { display: none; }
+  .sidebar-profile {
+    flex-basis: 100%;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: var(--space-3);
+    padding: var(--space-3) 0 0;
+  }
 }

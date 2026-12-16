@@ -2,9 +2,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import App from './App'
-import AppRoutes from './routes'
-import DemoDataProvider from '../features/demo/DemoDataProvider'
-import { createDemoData } from '../features/dashboard/dashboardData'
 
 function page(path: string) {
   return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>)
@@ -47,6 +44,8 @@ describe('Physio AI navigation', () => {
     expect(current).toHaveLength(1)
     expect(current?.[0]).toContain('href="/"')
     expect(html).toContain('aria-controls="main-links" aria-expanded="false"')
+    expect(html).toContain('aria-label="Physiotherapist profile"')
+    expect(html).toContain('Physiotherapist Profile')
     expect(html).not.toContain('class="nav-unavailable"')
   })
 
@@ -62,37 +61,11 @@ describe('Physio AI navigation', () => {
     expect(assessment).toContain('Clinical validation pending')
   })
 
-  it('marks History and offers twelve detail links', () => {
+  it('loads history from clinical records instead of showing sample rows', () => {
     const html = page('/history')
-    expect(html.match(/href="\/history\/EXAMPLE-/g)).toHaveLength(12)
+    expect(html).toContain('Loading clinical records')
+    expect(html).not.toMatch(/EXAMPLE-|Demo data only|Preview Demo Report/)
     expect(html.match(/<a [^>]*aria-current="page"[^>]*>/)?.[0]).toContain('href="/history"')
-    expect(page('/')).toMatch(/href="\/history\/EXAMPLE-/)
-    expect(page('/patients/DEMO-001')).toContain('href="/history/EXAMPLE-6"')
-  })
-
-  it('keeps missing fields explicit and handles missing records', () => {
-    const html = page('/history/EXAMPLE-1')
-    expect(html).toContain('href="/patients/DEMO-008"')
-    expect(html).toContain('Camera view</dt><dd>Not recorded')
-    expect(html).toContain('Measurements</dt><dd>Unavailable')
-    expect(html).toMatch(/<button [^>]*disabled=""[^>]*>Generate Report/)
-    expect(html).toContain('href="/reports/EXAMPLE-1"')
-    expect(page('/history/unknown')).toContain('Assessment not found')
-  })
-
-  it('handles empty history and records without a patient', () => {
-    const data = createDemoData(new Date())
-    function render(path: string) {
-      return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>
-        <DemoDataProvider initial={{ patients: [], assessments: path === '/history' ? [] : data.assessments }}>
-          <AppRoutes />
-        </DemoDataProvider>
-      </MemoryRouter>)
-    }
-    expect(render('/history')).toContain('No assessments yet')
-    expect(render('/history/EXAMPLE-1')).toContain('Patient unavailable')
-    expect(render('/history/EXAMPLE-1')).not.toContain('View Patient Profile')
-    expect(render('/history/EXAMPLE-1')).not.toContain('Preview Demo Report')
   })
 
   it.each(['/reports', '/reports/EXAMPLE-1'])('marks only Reports active on %s', path => {
@@ -101,50 +74,10 @@ describe('Physio AI navigation', () => {
     expect(active?.[0]).toContain('href="/reports"')
   })
 
-  it('offers exactly twelve previews and no generated files', () => {
+  it('loads reports from clinical records without sample previews', () => {
     const html = page('/reports')
-    expect(html.match(/href="\/reports\/EXAMPLE-/g)).toHaveLength(12)
-    expect(html.match(/>Preview only</g)).toHaveLength(12)
-    expect(html).not.toContain('download=')
-    expect(page('/history')).not.toContain('Preview Demo Report')
-  })
-
-  it('maps every preview to its own patient, mode and timestamp', () => {
-    const data = createDemoData(new Date(2026, 11, 14, 15))
-    for (const record of data.assessments) {
-      const patient = data.patients.find(row => row.id === record.patientId)!
-      const html = renderToStaticMarkup(<MemoryRouter initialEntries={['/reports/' + record.id]}>
-        <DemoDataProvider initial={data}><AppRoutes /></DemoDataProvider>
-      </MemoryRouter>)
-      const doc = html.match(/<article[^>]*>(.*?)<\/article>/s)?.[1] ?? ''
-      for (const value of [patient.fullName, patient.id, record.id, record.assessedAt,
-        record.mode === 'standing' ? 'Standing Posture' : 'Sitting Posture', 'Demo preview only',
-        'Clinical validation pending', 'Camera view</dt><dd>Not recorded',
-        'Measurement quality</dt><dd>Unavailable', 'Measurements</dt><dd>Unavailable',
-        'Physiotherapist observations</h2><p>Not recorded']) expect(doc).toContain(value)
-      expect(doc).not.toMatch(/<img|<video|<canvas|°|signature|score|<dd>0/i)
-      expect(html).toContain('href="/history/' + record.id + '"')
-      for (const action of ['Generate PDF', 'Download PDF', 'Print Report']) {
-        expect(html).toMatch(new RegExp('<button [^>]*disabled=""[^>]*>' + action))
-      }
-    }
-  })
-
-  it('recovers safely when reports have missing records or patients', () => {
-    const data = createDemoData(new Date())
-    function render(path: string, empty = false) {
-      return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>
-        <DemoDataProvider initial={{ patients: [], assessments: empty ? [] : data.assessments }}>
-          <AppRoutes />
-        </DemoDataProvider>
-      </MemoryRouter>)
-    }
-    expect(render('/reports', true)).toContain('No assessments available for preview')
-    expect(render('/reports')).not.toContain('Preview Demo Report')
-    expect(render('/reports/EXAMPLE-1')).toContain('Patient unavailable')
-    expect(render('/reports/EXAMPLE-1')).not.toContain('<article')
-    expect(page('/reports/unknown')).toContain('Assessment not found')
-    expect(page('/reports/unknown')).toContain('Back to Reports')
+    expect(html).toContain('Loading clinical records')
+    expect(html).not.toMatch(/EXAMPLE-|Demo preview only|Preview Demo Report/)
   })
 
   it.each(['/patients', '/patients/new', '/patients/DEMO-001', '/patients/DEMO-001/edit'])('marks Patients on %s', path => {

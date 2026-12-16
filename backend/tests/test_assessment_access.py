@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.clinical_auth import PASSWORD_HASHER, SESSION_COOKIE, session_hash
 from app.main import create_app
 from app.models.clinical import ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, StandingCapture
-from app.schemas.clinical import PatientInput
+from app.schemas.clinical import ClinicianProfileInput, PatientInput
 
 ORIGIN = "https://clinic.example"
 EMAIL = "synthetic@example.test"
@@ -39,6 +39,8 @@ def clinical(postgres, monkeypatch):
 def sign_in(client, password, email=EMAIL):
     response = client.post(API + "/login", json={"email": email, "password": password}, headers={"Origin": ORIGIN})
     assert response.status_code == 200, response.text
+    assert response.json()["email"] == email
+    assert "display_name" in response.json()
     return {"Origin": ORIGIN, "X-CSRF-Token": response.json()["csrf_token"]}
 
 
@@ -57,6 +59,12 @@ def create_patient(client, tokens):
 def test_patient_input_rejects_invalid_fields(field, value):
     with pytest.raises(ValidationError):
         PatientInput.model_validate({**PATIENT, field: value})
+
+
+@pytest.mark.parametrize("display_name", ["", "  ", "x" * 121, 42])
+def test_clinician_profile_rejects_invalid_display_names(display_name):
+    with pytest.raises(ValidationError):
+        ClinicianProfileInput.model_validate({"display_name": display_name})
 
 
 def test_patient_registration_edits_search_and_persistence(postgres, clinical):
@@ -102,7 +110,7 @@ def test_patient_registration_edits_search_and_persistence(postgres, clinical):
         assert other_client.put(endpoint, json=updated, headers=other_tokens).status_code == 404
 
 
-def test_patient_details_migration_preserves_existing_patients(postgres):
+def test_latest_migrations_preserve_existing_patient_and_clinician(postgres):
     configuration = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
     clinician_id, patient_id = uuid4(), uuid4()
     with postgres.connect() as connection:
@@ -128,6 +136,25 @@ def test_patient_details_migration_preserves_existing_patients(postgres):
         assert saved.date_of_birth.isoformat() == "1980-01-02"
         assert saved.clinician_id == clinician_id
         assert saved.contact_number is None and saved.height_cm is None and saved.health_issues is None
+        assert database.get(Clinician, clinician_id).display_name is None
+
+
+def test_clinician_profile_name_is_saved_and_returned(postgres, clinical):
+    client, password = clinical
+    assert client.put(API + "/profile", json={"display_name": "Avery Taylor"}).status_code == 401
+    headers = sign_in(client, password)
+    assert client.get(API + "/session").json()["display_name"] is None
+    assert client.put(API + "/profile", json={"display_name": "Avery Taylor"},
+                      headers={"Origin": ORIGIN}).status_code == 403
+
+    updated = client.put(API + "/profile", json={"display_name": " Avery Taylor "}, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json()["display_name"] == "Avery Taylor"
+    assert client.get(API + "/session").json()["display_name"] == "Avery Taylor"
+
+    with TestClient(create_app(engine=postgres), base_url=ORIGIN) as fresh_client:
+        sign_in(fresh_client, password)
+        assert fresh_client.get(API + "/session").json()["display_name"] == "Avery Taylor"
 
 
 def test_clinician_cookie_csrf_and_revocation(postgres, clinical):
@@ -141,6 +168,7 @@ def test_clinician_cookie_csrf_and_revocation(postgres, clinical):
     assert invalid.json() == unknown.json()
 
     headers = sign_in(client, password)
+    assert client.get(API + "/session").json()["email"] == EMAIL
     raw_token = client.cookies.get(SESSION_COOKIE)
     assert token_is_hashed(postgres, raw_token)
     assert client.get(ACCESS).status_code == 204

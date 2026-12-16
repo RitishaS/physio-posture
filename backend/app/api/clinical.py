@@ -20,7 +20,7 @@ from app.models.clinical import (
     ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, PatientSelfAssessment, StandingCapture,
 )
 from app.schemas.clinical import (
-    CaptureDetails, CaptureInput, ConsentChange, ConsentScope, Credentials,
+    CaptureDetails, CaptureInput, ClinicianProfileInput, ConsentChange, ConsentScope, Credentials,
     PatientConsent, PatientDetails, PatientInput, PatientRecord, PatientSearch, PatientSummary, SessionDetails,
 )
 from app.schemas.self_assessments import Category, SelfAssessmentConfig
@@ -60,12 +60,38 @@ def login(body: Credentials, request: Request, response: Response, database: Dat
         SESSION_COOKIE, token, httponly=True, secure=secure_transport(request), samesite="strict",
         max_age=int(SESSION_DURATION.total_seconds()),
     )
-    return SessionDetails(csrf_token=csrf_token(token), expires_at=expires)
+    return SessionDetails(
+        csrf_token=csrf_token(token), expires_at=expires, email=clinician.email,
+        display_name=clinician.display_name,
+    )
 
 
 @router.get("/session")
-def get_session(identity: Identity) -> SessionDetails:
-    return SessionDetails(csrf_token=identity.csrf_token, expires_at=identity.expires_at)
+def get_session(identity: Identity, database: Database) -> SessionDetails:
+    clinician = database.get(Clinician, identity.id)
+    if clinician is None:
+        raise HTTPException(status_code=401, detail="Clinician sign-in required.")
+    return SessionDetails(
+        csrf_token=identity.csrf_token, expires_at=identity.expires_at, email=clinician.email,
+        display_name=clinician.display_name,
+    )
+
+
+@router.put("/profile")
+def update_clinician_profile(
+    body: ClinicianProfileInput, identity: Identity, database: Database,
+) -> SessionDetails:
+    with database.begin():
+        clinician = database.scalar(select(Clinician).where(Clinician.id == identity.id).with_for_update())
+        if clinician is None:
+            raise HTTPException(status_code=401, detail="Clinician sign-in required.")
+        if clinician.display_name != body.display_name:
+            clinician.display_name = body.display_name
+            database.add(ClinicalAudit(action="clinician_profile_updated", clinician_id=identity.id))
+    return SessionDetails(
+        csrf_token=identity.csrf_token, expires_at=identity.expires_at, email=clinician.email,
+        display_name=clinician.display_name,
+    )
 
 
 @router.post("/logout", status_code=204)
