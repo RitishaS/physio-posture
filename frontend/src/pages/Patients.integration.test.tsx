@@ -78,6 +78,7 @@ async function serveDemo({ authenticated = true } = {}) {
     throw new Error('The browser build is missing the Standing landmark fixture')
   }
   let signedIn = authenticated
+  let clinicianDisplayName: string | null = null
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
@@ -107,10 +108,18 @@ async function serveDemo({ authenticated = true } = {}) {
         if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
         return json(response, {
           csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
+          display_name: clinicianDisplayName,
         })
       }
       if (request.method !== 'GET' && request.headers['x-csrf-token'] !== 'fixture-csrf') {
         return json(response, { detail: 'CSRF token required' }, 403)
+      }
+      if (path === '/api/clinician/profile' && request.method === 'PUT') {
+        clinicianDisplayName = (await body(request) as { display_name: string }).display_name
+        return json(response, {
+          csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z',
+          email: 'doctor@example.test', display_name: clinicianDisplayName,
+        })
       }
       if (path === '/api/clinician/logout' && request.method === 'POST') {
         signedIn = false
@@ -395,7 +404,8 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await send('Page.navigate', { url: origin + '/' })
     await visible('.dashboard-message')
     await visible('.sidebar-profile-card')
-    expect(await evaluate('document.querySelector(".sidebar-profile-action").textContent.trim()')).toBe('Sign in')
+    expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
+    expect(await evaluate('document.querySelector(".sidebar-profile-action").textContent.trim()')).toBe('Sign In')
     expect(await evaluate('location.pathname')).toBe('/')
     expect(await evaluate(element('.metrics') + ' === null')).toBe(true)
     expect(await evaluate("document.body.innerText.includes('EXAMPLE-')")).toBe(false)
@@ -633,8 +643,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.add-patient')
     await visible('.sidebar-profile-avatar')
     await visible('.sidebar-profile-email')
-    expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Doctor')
+    expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
     expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
+    await visible('#sidebar-profile-name')
+    await fill('#sidebar-profile-name', 'Avery Taylor')
+    await clickText('Save name')
+    await waitFor('document.querySelector(".sidebar-profile-name").textContent === "Avery Taylor"')
     await visible('.metrics')
     expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), item => item.textContent)'))
       .toEqual(['1', '0', '0'])

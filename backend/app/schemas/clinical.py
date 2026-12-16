@@ -33,6 +33,13 @@ class SessionDetails(Payload):
     csrf_token: str
     expires_at: datetime
     email: str
+    display_name: str | None
+
+
+class ClinicianProfileInput(Payload):
+    display_name: Annotated[
+        str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=120),
+    ]
 
 
 class PatientInput(Payload):

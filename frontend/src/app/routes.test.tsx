@@ -44,8 +44,8 @@ describe('Physio AI navigation', () => {
     expect(current).toHaveLength(1)
     expect(current?.[0]).toContain('href="/"')
     expect(html).toContain('aria-controls="main-links" aria-expanded="false"')
-    expect(html).toContain('aria-label="Doctor profile"')
-    expect(html).toContain('Doctor profile')
+    expect(html).toContain('aria-label="Physiotherapist profile"')
+    expect(html).toContain('Physiotherapist Profile')
     expect(html).not.toContain('class="nav-unavailable"')
   })
 

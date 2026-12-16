@@ -3,7 +3,12 @@ import type {
   AssessmentExecution, AssessmentStepResult, ExecutionStatus, PreviousPoseResult,
 } from '../assessment/executionState'
 
-export interface ClinicalSession { csrf_token: string; expires_at: string; email: string }
+export interface ClinicalSession {
+  csrf_token: string
+  expires_at: string
+  email: string
+  display_name: string | null
+}
 export const patientGenders = ['Female', 'Male', 'Non-binary', 'Other', 'Prefer not to say'] as const
 export type PatientGender = typeof patientGenders[number]
 export interface PatientInput {
@@ -73,6 +78,8 @@ export const clinicalApi = {
   login: (email: string, password: string) =>
     request<ClinicalSession>('/login', { method: 'POST', body: { email, password } }),
   session: (signal: AbortSignal) => request<ClinicalSession>('/session', { signal }),
+  saveClinicianProfile: (displayName: string, csrf: string) =>
+    request<ClinicalSession>('/profile', { method: 'PUT', body: { display_name: displayName }, csrf }),
   logout: (csrf: string) => request<void>('/logout', { method: 'POST', csrf }),
   patients: (signal: AbortSignal) => request<ClinicalPatient[]>('/patients', { signal }),
   patient: (id: string, signal: AbortSignal) =>

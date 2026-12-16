@@ -16,6 +16,7 @@ it('loads patients and their saved assessments from the clinician API', async ()
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({
       csrf_token: 'csrf-token', expires_at: '2026-12-16T10:00:00Z', email: 'doctor@example.test',
+      display_name: null,
     }))
     .mockResolvedValueOnce(Response.json([patient]))
     .mockResolvedValueOnce(Response.json({ ...patient, assessments: [assessment] }))
