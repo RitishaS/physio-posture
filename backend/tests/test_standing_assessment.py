@@ -167,6 +167,30 @@ def test_reads_latest_saved_standing_revision_without_a_live_capture(postgres, a
     assert client.get(report_path).status_code == 401
 
 
+def test_completed_standing_assessments_can_be_compared_without_live_camera(postgres, authorized):
+    client, application, access = authorized
+    with Session(postgres) as database, database.begin():
+        database.add(Clinician(id=access.clinician_id, email="standing-compare@example.test", password_hash="fixture"))
+        database.flush()
+        database.add(Patient(id=access.patient_id, clinician_id=access.clinician_id,
+                             full_name="Fixture Patient", date_of_birth=date(2000, 1, 1)))
+    first, second = uuid4(), uuid4()
+    assert client.put(f"{ROOT}/{first}/revisions/1", json={**capture(), "finalized": True}).status_code == 200
+    later = capture()
+    later["observations"][0]["value"] = 2.5
+    assert client.put(f"{ROOT}/{second}/revisions/1", json={**later, "finalized": True}).status_code == 200
+    application.dependency_overrides.pop(authorize_standing)
+    application.dependency_overrides[current_clinician] = lambda: SimpleNamespace(id=access.clinician_id)
+    path = f"/api/clinician/patients/{access.patient_id}/assessment-comparison"
+    query = {"first_id": first, "first_kind": "standing", "second_id": second, "second_kind": "standing"}
+    response = client.get(path, params=query)
+    assert response.status_code == 200
+    assert response.json()["rows"] == [
+        {"parameter": "A05", "previous": "0 deg", "current": "2.5 deg", "difference": "+2.5 deg", "comparable": True},
+    ]
+    assert client.get(path + "/pdf", params={**query, "previous_revision": 1, "current_revision": 1}).status_code == 200
+
+
 def test_round_trip_and_finalized_revision_history(postgres, authorized):
     client, _, access = authorized
     assert client.get("/api/ready").json() == {"status": "ready"}
