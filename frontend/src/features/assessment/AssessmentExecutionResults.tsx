@@ -2,7 +2,7 @@ import { assessmentNames, staticPosture } from '../self-assessment/selfAssessmen
 import { measurements, standing } from './assessmentConfig'
 import { availableNumber } from './assessmentComparison'
 import type { AssessmentExecution } from './executionState'
-import { executionView, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, executionView, unavailableReasons } from './executionState'
 
 export default function AssessmentExecutionResults({ execution }: { execution: AssessmentExecution }) {
   return <section aria-label="Saved assessment results">
@@ -22,7 +22,9 @@ export default function AssessmentExecutionResults({ execution }: { execution: A
             {` ${result.landmark_count} maximum landmarks`}</dd></div>
           <div><dt>Result quality</dt><dd>{result.quality_status}; not clinically validated</dd></div>
           <div><dt>Availability</dt><dd>{unavailableReasons[result.unavailable_reason]}</dd></div>
-          <div><dt>Image-plane preview angles</dt><dd>{savedAngles(result)}</dd></div>
+          {isCervical(result.assessment_id)
+            ? <div><dt>Cervical ROM</dt><dd>{cervicalAvailability}</dd></div>
+            : <div><dt>Image-plane preview angles</dt><dd>{savedAngles(result)}</dd></div>}
           <div><dt>Physiotherapist observation</dt><dd>{result.observation || 'Not recorded'}</dd></div>
         </dl>
       </li>)}</ol>}

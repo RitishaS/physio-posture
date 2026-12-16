@@ -90,7 +90,8 @@ async function serveDemo({ authenticated = true } = {}) {
   const executionSteps = [
     { assessment_id: 'cobra', sequence: 1, duration_seconds: 2, flexibility_type: 'back-strength' },
     { assessment_id: 'posture-left', sequence: 2, duration_seconds: 1, flexibility_type: null },
-    { assessment_id: 'chair', sequence: 3, duration_seconds: 1, flexibility_type: null },
+    { assessment_id: 'sitting-cervical-flexion', sequence: 3, duration_seconds: 1, flexibility_type: 'cervical-flexibility' },
+    { assessment_id: 'chair', sequence: 4, duration_seconds: 1, flexibility_type: null },
   ]
   const captures = new Map<string, { id: string; patient_id: string; image_permitted: boolean }>()
   const executions = new Map<string, Record<string, unknown>>()
@@ -462,7 +463,10 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await text('Self Assessment List')
     await text('Static Posture Analysis')
     await text('No assessments added.')
-    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(16)
+    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(22)
+    expect(await evaluate('Array.from(document.querySelectorAll("optgroup[label=\\"Sitting Posture\\"] option"), option => option.textContent)'))
+      .toEqual(['Cervical Flexion', 'Cervical Extension', 'Cervical Rotation Right', 'Cervical Rotation Left',
+        'Cervical Lateral Flexion Right', 'Cervical Lateral Flexion Left'])
     for (const assessment of ['posture-left', 'cobra', 'chair']) {
       await fill(assessmentSelect, assessment)
       await click('.self-add button')
@@ -751,7 +755,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(await evaluate('document.querySelector(".execution-page").innerText')).not.toMatch(/consent|policy version/i)
     expect(captureCount()).toBe(0)
     expect(await evaluate('Array.from(document.querySelectorAll(".execution-step-list li span"), item => item.textContent.trim())'))
-      .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Chair Pose · 1 sec'])
+      .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Cervical Flexion · 1 sec', 'Chair Pose · 1 sec'])
 
     await evaluate(`(() => {
       window.testTracks = [];
@@ -817,7 +821,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Timed hold complete')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture Left View"')
     await text('Configured guidance for the left view.')
-    expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Chair Pose · 1 sec')
+    expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Cervical Flexion · 1 sec')
     expect(await evaluate('window.testTracks.length')).toBe(1)
     await waitFor('document.querySelector(".execution-media img")?.naturalWidth > 0')
     await clickText('Video')
@@ -834,6 +838,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     })()`)
     await waitFor('document.querySelector(".execution-live-readout .execution-measurements")?.innerText.includes("° (unverified)")')
     await clickText('Start 3-second countdown')
+    await waitFor('document.querySelector("#current-assessment-heading").textContent === "Cervical Flexion"')
+    await text('Cervical ROM: Unavailable')
+    expect(await evaluate('document.querySelector(".execution-live-readout .execution-measurements")')).toBeNull()
+    expect(await evaluate('window.testTracks.length')).toBe(1)
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    await clickText('Start 3-second countdown')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Chair Pose"')
     await text('No approved image or video has been added.')
     await text('Assessment review follows this pose.')
@@ -841,7 +851,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Assessment skipped')
     await visible('.execution-review-list')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
-      .toBe('2 timed holds · 1 skipped · 0 incomplete')
+      .toBe('3 timed holds · 1 skipped · 0 incomplete')
     expect(await evaluate('document.querySelectorAll(".execution-review-step")[1].querySelector(".execution-measurements").textContent'))
       .toMatch(/Trunk inclination · [\d.]+° \(unverified\)/)
     await evaluate(`(() => {
@@ -864,6 +874,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(postureResults[0].preview_angles).toEqual({})
     expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
     expect(postureResults[2].preview_angles).toEqual({})
+    expect(postureResults[3].preview_angles).toEqual({})
     expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({
       elapsed_seconds: 2, detected_samples: expect.any(Number), attempts: 1,
     })
@@ -879,7 +890,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('End Session')
     await visible('.execution-review-list')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
-      .toBe('0 timed holds · 0 skipped · 3 incomplete')
+      .toBe('0 timed holds · 0 skipped · 4 incomplete')
     await clickText('Approve and finalize')
     await visible(`a[href="/patients/${patientId}/assessment"]`)
     expect(captureCount()).toBe(0)

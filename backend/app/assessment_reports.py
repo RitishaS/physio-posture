@@ -72,7 +72,9 @@ def execution_results(assessment: AssessmentExecutionDetails) -> ReportSection:
             field("Maximum detected landmarks", str(result.landmark_count)),
             field("Measurement availability", STEP_REASONS[result.unavailable_reason]),
         ]
-        if angles:
+        if result.assessment_id.startswith("sitting-cervical-"):
+            fields.append(field("Cervical ROM", "Unavailable until cervical ROM measurement is implemented."))
+        elif angles:
             for name in angles:
                 angle = result.preview_angles.get(name)
                 fields.append(field(f"{ANGLE_LABELS[name]} (image-plane preview)",
