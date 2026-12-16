@@ -75,6 +75,27 @@
   border-radius: var(--radius-control);
 }
 .assessment-comparison-table table { min-width: 32rem; }
+.patient-comparison-preview {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+.patient-comparison-preview > * + * { margin-top: var(--space-3); }
+.patient-comparison-preview .comparison-pair { gap: var(--space-3); }
+.comparison-assessment { box-shadow: none; padding: var(--space-3); }
+.comparison-assessment h4 { margin: 0 0 var(--space-1); font-size: .9375rem; }
+.comparison-image {
+  margin-block: var(--space-3);
+  display: grid;
+  place-items: center;
+  padding: var(--space-3);
+  min-height: 5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
 .assessment-details button:disabled { cursor: not-allowed; color: var(--muted); background: var(--color-beige); }
 .demo-review {
   margin-block: var(--gap);

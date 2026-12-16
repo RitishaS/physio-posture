@@ -46,6 +46,19 @@ export interface AssessmentReport {
   revision: number
   sections: AssessmentReportSection[]
 }
+export type ComparisonAssessmentRef = Pick<PatientAssessment, 'id' | 'kind'>
+export interface ComparisonAssessment extends ComparisonAssessmentRef {
+  revision: number
+  recorded_at: string
+  title: string
+}
+export interface AssessmentComparison {
+  patient_id: string
+  patient_name: string
+  previous: ComparisonAssessment
+  current: ComparisonAssessment
+  rows: { parameter: string; previous: string; current: string; difference: string; comparable: boolean }[]
+}
 interface StandingObservationKey {
   observation_id: string
   side: 'none' | 'left' | 'right'
@@ -115,6 +128,20 @@ async function request<T>(path: string, options?: Parameters<typeof requestRespo
   }
 }
 
+async function requestPdf(path: string, signal: AbortSignal) {
+  const response = await requestResponse(path, { signal })
+  if (response.headers.get('Content-Type') !== 'application/pdf') throw new ClinicalError(503)
+  return response.blob()
+}
+
+function comparisonQuery(first: ComparisonAssessmentRef, second: ComparisonAssessmentRef) {
+  return new URLSearchParams({ first_id: first.id, first_kind: first.kind, second_id: second.id, second_kind: second.kind })
+}
+
+function comparisonPath(patientId: string) {
+  return '/patients/' + encodeURIComponent(patientId) + '/assessment-comparison'
+}
+
 export const clinicalApi = {
   login: (email: string, password: string) =>
     request<ClinicalSession>('/login', { method: 'POST', body: { email, password } }),
@@ -131,11 +158,18 @@ export const clinicalApi = {
   ),
   assessmentReport: (id: string, kind: PatientAssessment['kind'] | undefined, signal: AbortSignal) =>
     request<AssessmentReport>('/assessment-reports/' + encodeURIComponent(id) + (kind ? '?kind=' + kind : ''), { signal }),
-  assessmentReportPdf: async ({ assessment_id, kind, revision }: AssessmentReport, signal: AbortSignal) => {
+  assessmentReportPdf: ({ assessment_id, kind, revision }: AssessmentReport, signal: AbortSignal) => {
     const query = new URLSearchParams({ kind, revision: String(revision) })
-    const response = await requestResponse('/assessment-reports/' + encodeURIComponent(assessment_id) + '/pdf?' + query, { signal })
-    if (response.headers.get('Content-Type') !== 'application/pdf') throw new ClinicalError(503)
-    return response.blob()
+    return requestPdf('/assessment-reports/' + encodeURIComponent(assessment_id) + '/pdf?' + query, signal)
+  },
+  comparePatientAssessments: (
+    patientId: string, first: ComparisonAssessmentRef, second: ComparisonAssessmentRef, signal: AbortSignal,
+  ) => request<AssessmentComparison>(comparisonPath(patientId) + '?' + comparisonQuery(first, second), { signal }),
+  assessmentComparisonPdf: ({ patient_id, previous, current }: AssessmentComparison, signal: AbortSignal) => {
+    const query = comparisonQuery(previous, current)
+    query.set('previous_revision', String(previous.revision))
+    query.set('current_revision', String(current.revision))
+    return requestPdf(comparisonPath(patient_id) + '/pdf?' + query, signal)
   },
   search: (search: PatientSearch, csrf: string, signal?: AbortSignal) =>
     request<ClinicalPatient[]>('/patients/search', { method: 'POST', body: search, csrf, signal }),
