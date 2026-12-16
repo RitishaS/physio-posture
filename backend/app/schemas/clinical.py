@@ -32,6 +32,7 @@ class Credentials(Payload):
 class SessionDetails(Payload):
     csrf_token: str
     expires_at: datetime
+    email: str
 
 
 class PatientInput(Payload):

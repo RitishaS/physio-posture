@@ -60,12 +60,15 @@ def login(body: Credentials, request: Request, response: Response, database: Dat
         SESSION_COOKIE, token, httponly=True, secure=secure_transport(request), samesite="strict",
         max_age=int(SESSION_DURATION.total_seconds()),
     )
-    return SessionDetails(csrf_token=csrf_token(token), expires_at=expires)
+    return SessionDetails(csrf_token=csrf_token(token), expires_at=expires, email=clinician.email)
 
 
 @router.get("/session")
-def get_session(identity: Identity) -> SessionDetails:
-    return SessionDetails(csrf_token=identity.csrf_token, expires_at=identity.expires_at)
+def get_session(identity: Identity, database: Database) -> SessionDetails:
+    clinician = database.get(Clinician, identity.id)
+    if clinician is None:
+        raise HTTPException(status_code=401, detail="Clinician sign-in required.")
+    return SessionDetails(csrf_token=identity.csrf_token, expires_at=identity.expires_at, email=clinician.email)
 
 
 @router.post("/logout", status_code=204)

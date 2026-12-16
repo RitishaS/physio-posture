@@ -3,6 +3,16 @@ import { clinicalApi } from './clinicalApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('loads the signed-in clinician profile from the existing session endpoint', async () => {
+  const session = { csrf_token: 'csrf', expires_at: '2026-12-16T10:00:00Z', email: 'doctor@example.test' }
+  const fetch = vi.fn().mockResolvedValue(Response.json(session))
+  vi.stubGlobal('fetch', fetch)
+  await expect(clinicalApi.session(new AbortController().signal)).resolves.toEqual(session)
+  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/clinician/session', expect.objectContaining({
+    credentials: 'same-origin', cache: 'no-store',
+  }))
+})
+
 it('opens a measurement-only assessment capture with the existing clinician session', async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ id: 'capture-1', patient_id: 'patient-1', image_permitted: false }))
   vi.stubGlobal('fetch', fetch)

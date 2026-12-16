@@ -39,6 +39,7 @@ def clinical(postgres, monkeypatch):
 def sign_in(client, password, email=EMAIL):
     response = client.post(API + "/login", json={"email": email, "password": password}, headers={"Origin": ORIGIN})
     assert response.status_code == 200, response.text
+    assert response.json()["email"] == email
     return {"Origin": ORIGIN, "X-CSRF-Token": response.json()["csrf_token"]}
 
 
@@ -141,6 +142,7 @@ def test_clinician_cookie_csrf_and_revocation(postgres, clinical):
     assert invalid.json() == unknown.json()
 
     headers = sign_in(client, password)
+    assert client.get(API + "/session").json()["email"] == EMAIL
     raw_token = client.cookies.get(SESSION_COOKIE)
     assert token_is_hashed(postgres, raw_token)
     assert client.get(ACCESS).status_code == 204
