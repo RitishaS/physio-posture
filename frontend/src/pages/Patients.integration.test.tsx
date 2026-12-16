@@ -435,6 +435,10 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     expect(await evaluate("document.body.innerText.includes('EXAMPLE-')")).toBe(false)
     expect(await evaluate(element('a[href^="/assessments"], .posture-links') + ' === null')).toBe(true)
     await layouts()
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.querySelector(".dashboard h1").getBoundingClientRect().top')).toBeLessThan(320)
+    expect(await evaluate('getComputedStyle(document.querySelector(".sidebar nav")).display')).toBe('none')
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
     for (const path of ['/assessments', '/assessments/standing', '/assessments/sitting', '/clinician/standing', '/clinician/sitting']) {
       await visit(path)
       await text('Page not found')
