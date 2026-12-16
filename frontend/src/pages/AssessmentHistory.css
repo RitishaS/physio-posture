@@ -15,6 +15,10 @@
 .history-filters :is(input, select) { margin-top: .25rem; font-weight: 400; }
 .history-page .roster > p { padding: .5rem var(--inset) 1rem; }
 .history-page #range-error { color: var(--color-error); }
+.history-page .patient-table td:first-child { overflow-wrap: anywhere; white-space: normal; }
+.assessment-details dd { overflow-wrap: anywhere; }
+.assessment-comparison label { max-width: 26rem; margin-block: .75rem; }
+.assessment-comparison-table { overflow-x: auto; margin-top: .75rem; }
 .assessment-details button:disabled { cursor: not-allowed; color: var(--muted); background: var(--color-beige); }
 .demo-review {
   margin-block: var(--gap);
@@ -66,6 +70,9 @@
 .demo-review small { color: var(--secondary); font-size: .8125rem; }
 @media (max-width: 999px) {
   .review-summary { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 719px), (min-width: 900px) and (max-width: 999px) {
+  .history-page .patient-table .history-status { grid-column: 1 / -1; }
 }
 @media (max-width: 519px) {
   .history-filters label { flex-basis: 100%; }

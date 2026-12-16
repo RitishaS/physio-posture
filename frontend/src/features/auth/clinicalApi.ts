@@ -28,12 +28,36 @@ export interface PatientAssessment {
   id: string
   kind: 'full' | 'standing'
   recorded_at: string
-  status: 'completed' | 'stopped' | 'recorded'
+  status: 'completed' | 'stopped' | 'recorded' | 'in_progress'
   finalized: boolean
   view: string | null
   side: string | null
 }
 export interface PatientProfile extends PatientRecord { assessments: PatientAssessment[] }
+interface StandingObservationKey {
+  observation_id: string
+  side: 'none' | 'left' | 'right'
+  provenance: { source: 'browser' | 'clinician'; method: string; method_version: string }
+  unit: string | null
+}
+export interface StandingObservation extends StandingObservationKey {
+  quality: 'available' | 'unavailable'
+  value: number | null
+  label: string | null
+  unavailable_reason: string | null
+}
+export interface SavedStandingAssessment {
+  assessment_id: string
+  revision: number
+  recorded_at: string
+  reviewed_by: string | null
+  finalized: boolean
+  view: 'anterior' | 'lateral' | 'posterior'
+  side: StandingObservationKey['side']
+  protocol_version: string
+  protocol_definition: { observations: (StandingObservationKey & { labels: string[] | null })[] }
+  observations: StandingObservation[]
+}
 export interface PatientSearch {
   query: string
   gender?: PatientGender | 'not_recorded'
@@ -84,8 +108,12 @@ export const clinicalApi = {
   patients: (signal: AbortSignal) => request<ClinicalPatient[]>('/patients', { signal }),
   patient: (id: string, signal: AbortSignal) =>
     request<PatientRecord>('/patients/' + encodeURIComponent(id), { signal }),
-  patientProfile: (id: string, signal: AbortSignal) =>
-    request<PatientProfile>('/patients/' + encodeURIComponent(id) + '?include_assessments=true', { signal }),
+  patientProfile: (id: string, signal: AbortSignal, includeIncomplete = false) =>
+    request<PatientProfile>('/patients/' + encodeURIComponent(id) + '?include_assessments=true' +
+      (includeIncomplete ? '&include_incomplete=true' : ''), { signal }),
+  savedStandingAssessment: (patientId: string, id: string, signal: AbortSignal) => request<SavedStandingAssessment>(
+    '/patients/' + encodeURIComponent(patientId) + '/standing-assessments/' + encodeURIComponent(id), { signal },
+  ),
   search: (search: PatientSearch, csrf: string, signal?: AbortSignal) =>
     request<ClinicalPatient[]>('/patients/search', { method: 'POST', body: search, csrf, signal }),
   savePatient: (patient: PatientInput, csrf: string, id?: string, signal?: AbortSignal) => request<PatientRecord>(

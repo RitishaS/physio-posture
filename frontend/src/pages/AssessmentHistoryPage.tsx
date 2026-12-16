@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import {
-  assessmentStatusName, assessmentTypeName, emptyFilters, filterHistory, formatRecordedTime,
+  assessmentStatusName, assessmentTypeName, emptyFilters, filterHistory, formatRecordedTime, historyStatus, historyStatuses,
 } from '../features/assessment/assessmentHistory'
 import { useClinicalWorkspace } from '../features/assessment/clinicalWorkspace'
 
 export default function AssessmentHistoryPage({ reports = false }: { reports?: boolean }) {
-  const { data, error: loadError, loading, retry } = useClinicalWorkspace()
+  const { data, error: loadError, loading, retry } = useClinicalWorkspace(!reports)
   const [filters, setFilters] = useState(emptyFilters)
   const { rows, error } = data ? filterHistory(data, filters) : { rows: [], error: undefined }
   function control(key: keyof typeof emptyFilters) {
@@ -17,6 +17,8 @@ export default function AssessmentHistoryPage({ reports = false }: { reports?: b
     }
   }
   const action = reports ? 'Open report preview' : 'View Details'
+  const columns = reports ? ['Patient ID', 'Name', 'Type', 'Date and time', 'Report'] :
+    ['Patient ID', 'Patient Name', 'Date and time', 'Assessment Type', 'Assessment Status', 'Action']
   return <div className={'patients history-page' + (reports ? ' reports-page' : '')}>
     <header className="patient-bar"><h1>{reports ? 'Reports' : 'Assessment History'}</h1></header>
     {reports && <p>Choose an assessment record to review its available details.</p>}
@@ -37,6 +39,10 @@ export default function AssessmentHistoryPage({ reports = false }: { reports?: b
           <option value="full">Full assessment</option>
           <option value="standing">Standing assessment</option>
         </select></label>
+        {!reports && <label>Assessment status<select {...control('status')}>
+          <option value="">All statuses</option>
+          {Object.entries(historyStatuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>}
         {(['from', 'to'] as const).map(key => <label key={key}>{key === 'from' ? 'From date' : 'To date'}
           <input {...control(key)} type="date" aria-invalid={error ? true : undefined}
             aria-describedby={error ? 'range-error' : undefined} />
@@ -48,15 +54,19 @@ export default function AssessmentHistoryPage({ reports = false }: { reports?: b
           : 'No matching assessments. Try another search or clear filters.'}</p>}
       {!!rows.length && <table className="patient-table" role="table" aria-label={reports ? 'Reports' : 'Assessment history'}>
         <thead role="rowgroup"><tr role="row">
-          {['Patient ID', 'Name', 'Type', 'Date and time', reports ? 'Report' : 'Action'].map(label =>
+          {columns.map(label =>
             <th key={label} role="columnheader" scope="col">{label}</th>)}
         </tr></thead>
         <tbody role="rowgroup">{rows.map(({ record, patient }) =>
-          <tr key={record.id} role="row">
+          <tr key={`${record.patientId}:${record.kind}:${record.id}`} role="row">
             <td role="cell">{record.patientId}</td>
             <th scope="row" role="rowheader">{patient?.full_name ?? record.patientName}</th>
-            <td role="cell">{assessmentTypeName(record)}</td>
+            {reports && <td role="cell">{assessmentTypeName(record)}</td>}
             <td role="cell"><time dateTime={record.recorded_at}>{formatRecordedTime(record.recorded_at)}</time></td>
+            {!reports && <>
+              <td role="cell">{assessmentTypeName(record)}</td>
+              <td role="cell" className="history-status">{historyStatuses[historyStatus(record)]}</td>
+            </>}
             <td role="cell">
               {reports && <span className="report-status">{assessmentStatusName(record)}</span>}
               <Link to={(reports ? '/reports/' : '/history/') + record.id}
