@@ -120,6 +120,12 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     })
     assert started.status_code == 201, started.text
     initial = started.json()
+    profile_path = f"/api/clinician/patients/{patient_id}"
+    assert client.get(profile_path, params={"include_assessments": True}).json()["assessments"] == []
+    in_progress = client.get(profile_path, params={"include_assessments": True, "include_incomplete": True})
+    assert [(item["id"], item["status"]) for item in in_progress.json()["assessments"]] == [
+        (str(execution_id), "in_progress"),
+    ]
     assert initial["config_revision"] == 3
     assert [step["assessment_id"] for step in initial["steps"]] == ["cobra", "posture-left"]
     assert all(not result["result_valid"] and result["quality_status"] == "unverified"

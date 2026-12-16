@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.api.assessments import to_result
 from app.clinical_access import authorized_capture, consent_status, latest_consent, owned_patient, require_camera_consent
 from app.clinical_auth import (
     PASSWORD_HASHER, SESSION_COOKIE, ActiveClinician, csrf_token, current_clinician, require_origin, secure_transport,
@@ -16,6 +17,7 @@ from app.clinical_auth import (
 )
 from app.clinical_patients import patient_assessments, patient_directory
 from app.db import database_session
+from app.models.assessment import StandingAssessment, StandingRevisionRecord
 from app.models.clinical import (
     ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, PatientSelfAssessment, StandingCapture,
 )
@@ -23,6 +25,7 @@ from app.schemas.clinical import (
     CaptureDetails, CaptureInput, ClinicianProfileInput, ConsentChange, ConsentScope, Credentials,
     PatientConsent, PatientDetails, PatientInput, PatientRecord, PatientSearch, PatientSummary, SessionDetails,
 )
+from app.schemas.assessments import StandingRevision
 from app.schemas.self_assessments import Category, SelfAssessmentConfig
 
 router = APIRouter(prefix="/api/clinician", tags=["Clinician"])
@@ -145,11 +148,32 @@ def edit_patient(patient_id: UUID, body: PatientInput, identity: Identity, datab
 @router.get("/patients/{patient_id}")
 def get_patient(
     patient_id: UUID, identity: Identity, database: Database, include_assessments: bool = False,
+    include_incomplete: bool = False,
 ) -> PatientDetails:
     patient = owned_patient(database, patient_id, identity.id)
     record = PatientRecord.model_validate(patient, from_attributes=True)
-    history = patient_assessments(database, identity.id, patient.id) if include_assessments else []
+    history = patient_assessments(database, identity.id, patient.id, include_incomplete=include_incomplete) if include_assessments else []
     return PatientDetails(**record.model_dump(), assessments=history)
+
+
+@router.get("/patients/{patient_id}/standing-assessments/{assessment_id}")
+def get_saved_standing_assessment(
+    patient_id: UUID, assessment_id: UUID, identity: Identity, database: Database,
+) -> StandingRevision:
+    owned_patient(database, patient_id, identity.id)
+    assessment = database.scalar(select(StandingAssessment).where(
+        StandingAssessment.id == assessment_id,
+        StandingAssessment.patient_id == patient_id,
+        StandingAssessment.clinician_id == identity.id,
+    ))
+    if assessment is None:
+        raise HTTPException(status_code=404, detail="Standing assessment not found.")
+    revision = database.scalar(select(StandingRevisionRecord).where(
+        StandingRevisionRecord.assessment_id == assessment_id,
+    ).order_by(StandingRevisionRecord.number.desc()).limit(1))
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Standing assessment not found.")
+    return to_result(assessment, revision)
 
 
 @router.get("/patients/{patient_id}/self-assessment/{category}")
