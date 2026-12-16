@@ -3,7 +3,7 @@
   flex-wrap: wrap;
   align-items: end;
   gap: .75rem;
-  padding: var(--space-4) var(--inset) .5rem;
+  padding: var(--space-5) var(--inset) .5rem;
 }
 .history-filters label {
   flex: 1 1 9.5rem;
@@ -12,13 +12,69 @@
   font-weight: 600;
 }
 .history-filters label:first-child { flex-basis: 13rem; }
-.history-filters :is(input, select) { margin-top: .25rem; font-weight: 400; }
-.history-page .roster > p { padding: .5rem var(--inset) 1rem; }
+.history-filters :is(input, select) { height: 46px; margin-top: .25rem; font-weight: 400; }
+.history-page .roster > p { padding: .5rem var(--inset) var(--space-4); }
 .history-page #range-error { color: var(--color-error); }
 .history-page .patient-table td:first-child { overflow-wrap: anywhere; white-space: normal; }
+.history-page .record-status {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  border-radius: 2rem;
+  padding: .25rem .6rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-muted);
+  font-size: .75rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.record-status::before {
+  content: '';
+  width: .38rem;
+  height: .38rem;
+  flex: 0 0 .38rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.history-page .record-status[data-status="completed"] {
+  color: var(--color-primary-hover);
+  background: var(--color-primary-soft);
+}
+.history-page .record-status[data-status="pending-review"] {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
 .assessment-details dd { overflow-wrap: anywhere; }
-.assessment-comparison label { max-width: 26rem; margin-block: .75rem; }
-.assessment-comparison-table { overflow-x: auto; margin-top: .75rem; }
+.assessment-details > section[aria-label="Saved assessment results"]:not(.patient-panel) {
+  padding: var(--inset);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+}
+.assessment-details > section[aria-label="Saved assessment results"] > ol {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.assessment-details > section[aria-label="Saved assessment results"] > ol > li {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-muted);
+}
+.assessment-details h3 { margin: 0; font-size: 1rem; }
+.assessment-comparison label { display: block; max-width: 26rem; margin-block: .75rem; font-weight: 600; }
+.assessment-comparison select { margin-top: var(--space-1); }
+.assessment-comparison-table {
+  overflow-x: auto;
+  margin-top: .75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+.assessment-comparison-table table { min-width: 32rem; }
 .assessment-details button:disabled { cursor: not-allowed; color: var(--muted); background: var(--color-beige); }
 .demo-review {
   margin-block: var(--gap);

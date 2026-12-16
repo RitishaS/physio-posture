@@ -131,7 +131,10 @@
   .metric dd { margin: 0; }
   .recent h2, .recent > p { padding-inline: var(--space-4); }
   .recent time span { display: block; margin: 0; }
+  .recent table { table-layout: fixed; }
   .recent table, .recent tbody th { font-size: .75rem; }
+  .recent thead th:first-child { width: 38%; }
+  .recent thead th:nth-child(2) { width: 34%; }
   .recent th, .recent td { padding: .75rem var(--space-2); }
   .recent tr > :first-child { padding-left: var(--space-4); }
   .recent tr > :last-child { padding-right: var(--space-4); }

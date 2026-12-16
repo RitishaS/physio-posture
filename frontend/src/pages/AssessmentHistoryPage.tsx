@@ -65,10 +65,14 @@ export default function AssessmentHistoryPage({ reports = false }: { reports?: b
             <td role="cell"><time dateTime={record.recorded_at}>{formatRecordedTime(record.recorded_at)}</time></td>
             {!reports && <>
               <td role="cell">{assessmentTypeName(record)}</td>
-              <td role="cell" className="history-status">{historyStatuses[historyStatus(record)]}</td>
+              <td role="cell" className="history-status">
+                <span className="record-status" data-status={historyStatus(record)}>{historyStatuses[historyStatus(record)]}</span>
+              </td>
             </>}
             <td role="cell">
-              {reports && <span className="report-status">{historyStatuses[historyStatus(record)]}</span>}
+              {reports && <span className="report-status">
+                <span className="record-status" data-status={historyStatus(record)}>{historyStatuses[historyStatus(record)]}</span>
+              </span>}
               <Link to={reports ? '/reports/' + record.id + '?kind=' + record.kind : '/history/' + record.id}
                 aria-label={action + ' for ' + record.patientId + ', ' + record.id}>{action} →</Link>
             </td>

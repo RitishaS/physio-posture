@@ -29,6 +29,7 @@
 .self-table-scroll table {
   min-width: 40rem;
 }
+.self-table-scroll tbody tr:nth-child(even) { background: var(--color-surface-muted); }
 .self-table-scroll tr > :first-child {
   padding-inline-start: var(--space-4);
 }
@@ -66,4 +67,6 @@
 }
 .self-footer {
   margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
 }

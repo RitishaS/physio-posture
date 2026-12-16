@@ -1,21 +1,21 @@
 .shell > main:has(> .patients) {
-  width: 100%;
-  max-width: 72rem;
-  padding: clamp(var(--space-4), 4vw, var(--space-12));
+  padding: var(--page-top) var(--page-gutter) var(--space-8);
 }
 .patients {
-  --muted: #536359;
-  --input-edge: #79877c;
+  --muted: var(--color-text-secondary);
+  --input-edge: var(--color-control-border);
   --inset: clamp(.875rem, 2vw, 1.5rem);
   font-size: .9375rem;
 }
 .patients p, .patients small, .patients dt, .patients label span { color: var(--muted); }
 .patients h1, .patients dl, .patients dd { margin: 0; }
-.patients h2 { font-size: 1.15rem; }
+.patients h2 { font-size: 1.125rem; }
 .patients h2 + p { margin-top: var(--space-2); font-size: .875rem; }
-.patients > * + *, .patients form > * + *, .patients .posture-links { margin-top: var(--space-4); }
+.patients > * + * { margin-top: var(--space-5); }
+.patients form > * + *, .patients .posture-links { margin-top: var(--space-4); }
 .patients a { font-weight: 600; text-underline-offset: .2em; }
-.patients > a { display: inline-block; padding-block: var(--space-1); }
+.patients > a { display: inline-block; padding-block: var(--space-1); font-size: .875rem; text-decoration: none; }
+.patients > a:hover { text-decoration: underline; }
 .patients button { cursor: pointer; }
 .patients :is(button, input, select, textarea, a):focus-visible {
   outline: 3px solid var(--color-focus);
@@ -29,6 +29,11 @@
   gap: var(--space-3);
 }
 .patient-actions { justify-content: flex-end; }
+.patients > header.patient-bar {
+  padding-block: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.patients > header.patient-bar p { margin-top: var(--space-1); }
 .patient-button, .patient-clear {
   display: inline-flex;
   align-items: center;
@@ -36,22 +41,26 @@
   gap: var(--space-2);
   min-height: 44px;
   font-size: .875rem;
-  font-weight: 600;
+  font-weight: 650;
   text-decoration: none;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-control);
-  border: 1px solid var(--color-primary);
-  color: var(--color-primary);
+  border: 1px solid var(--color-border);
+  color: var(--color-primary-hover);
   background: var(--color-surface);
+  cursor: pointer;
 }
-.patient-button:hover { background: var(--color-primary-soft); }
-.patient-button.primary { color: var(--color-on-primary); background: var(--color-primary); }
-.patient-button.primary:hover { background: var(--color-primary-hover); }
+.patient-button:hover { background: var(--color-primary-soft); border-color: var(--color-primary); }
+.patient-button.primary { color: var(--color-on-primary); background: var(--color-primary); border-color: var(--color-primary); }
+.patient-button.primary:hover { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+.patient-button:disabled { cursor: not-allowed; opacity: .65; }
 .patient-button span { font-size: 1.2rem; line-height: 1; }
-.patient-clear { background: transparent; border: none; padding: 0; text-decoration: underline; }
+.patient-clear { background: transparent; border: none; padding-inline: .6rem; }
+.patient-clear:hover { background: var(--color-surface-muted); text-decoration: underline; }
 .patients .patient-notice {
   padding: .625rem var(--space-4);
-  background: var(--color-beige);
+  background: var(--color-warning-soft);
+  border: 1px solid color-mix(in srgb, var(--color-warning), transparent 80%);
   border-radius: var(--radius-control);
   color: var(--color-text-primary);
   font-size: .875rem;
@@ -83,7 +92,7 @@
   background: var(--color-surface);
   border: 1px solid var(--input-edge);
   border-radius: var(--radius-control);
-  padding: .55rem .75rem;
+  padding: .6rem .75rem;
 }
 .patients textarea { display: block; resize: vertical; }
 .patients input::placeholder { color: var(--muted); opacity: 1; }
@@ -91,17 +100,19 @@
 .patient-field [aria-invalid="true"] { border-color: var(--color-error); }
 .patient-field .patient-error { color: var(--color-error); }
 .roster { padding: 0; }
-.roster .patient-bar { padding: var(--space-4) var(--inset); }
+.roster .patient-bar { padding: var(--space-5) var(--inset); }
+.roster .patient-bar:last-child { border-top: 1px solid var(--color-border); }
 .roster [role="status"] { margin-left: auto; font-size: .875rem; }
 .patient-search { position: relative; flex: 0 1 24rem; min-width: 0; }
 .patient-search svg { position: absolute; left: .8rem; top: calc(50% - 9px); color: var(--muted); }
 .patient-search input { padding-left: 2.45rem; }
 .patient-filters { align-items: end; }
-.patient-filters label { flex: 1 1 11rem; min-width: 0; font-weight: 600; }
+.patient-filters label { flex: 1 1 10rem; min-width: 0; font-size: .875rem; font-weight: 600; }
+.patient-filters .patient-search { flex-basis: 14rem; }
 .patient-filters label :is(input, select) { margin-top: var(--space-1); }
 .patient-filters .patient-search input { padding-left: .75rem; }
 .clinical-roster .patient-table td:first-child { overflow-wrap: anywhere; white-space: normal; }
-.patient-empty { padding: var(--space-6); text-align: center; }
+.patient-empty { padding: clamp(1.75rem, 5vw, 3.25rem) var(--inset); text-align: center; }
 .patients table {
   width: 100%;
   border-collapse: collapse;
@@ -109,13 +120,15 @@
   font-size: .875rem;
   font-variant-numeric: tabular-nums;
 }
-.patients th, .patients td { padding: .7rem .5rem; text-align: left; }
+.patients th, .patients td { padding: .85rem .65rem; text-align: left; }
 .patients th { font-weight: 600; }
-.patients thead { color: var(--color-primary-hover); background: var(--color-primary-soft); }
+.patients thead { color: var(--color-text-secondary); background: var(--color-surface-muted); }
+.patients thead th { font-size: .8125rem; }
 .patients tbody tr { border-top: 1px solid var(--color-border); }
 .patient-table tr > :first-child { padding-left: var(--inset); color: var(--muted); white-space: nowrap; }
+.patient-table tbody td:first-child { font-size: .8125rem; }
 .patient-table tr > :last-child { padding-right: var(--inset); text-align: right; white-space: nowrap; }
-.patient-table tbody tr:hover { background: var(--color-background); }
+.patient-table tbody tr:hover { background: var(--color-surface-muted); }
 .patient-table a { display: inline-block; padding-block: .3rem; text-decoration: none; }
 .patient-table a:hover { text-decoration: underline; }
 .mobile-label { display: none; }
@@ -124,14 +137,28 @@
 .patients dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .875rem; }
 .patients dl div + div { margin-top: var(--space-3); }
 .patients dd { font-weight: 500; min-width: 0; }
+.patient-details dl div + div { border-top: 1px solid var(--color-border); padding-top: var(--space-3); }
+.patient-details dt, .clinical dt { font-size: .875rem; }
 .clinical dl div { display: block; }
 .clinical dd { white-space: pre-wrap; }
 .patient-details dd, .patient-note, .clinical dd { overflow-wrap: anywhere; }
 .patient-note { white-space: pre-wrap; }
-.patient-note + h2 { margin-top: var(--space-4); }
-.patient-assessment-list { margin: var(--space-3) 0 0; padding-left: 1.25rem; }
+.patient-note + h2 { margin-top: var(--space-5); }
+.patient-assessment-list { margin: var(--space-3) 0 0; padding-left: 0; list-style: none; }
 .patient-assessment-list li + li { margin-top: var(--space-2); }
-.patient-assessment-summary { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.patient-assessment-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  margin-top: var(--space-3);
+  padding: .75rem .875rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-muted);
+}
+.patient-assessment-summary strong { color: var(--color-text-primary); }
+.patient-assessment-summary a { margin-left: auto; }
 #assessment-choice .posture-link { border: 1px solid var(--color-border); }
 @media (max-width: 719px), (min-width: 900px) and (max-width: 999px) {
   .patients .profile, .patient-grid { grid-template-columns: minmax(0, 1fr); }
@@ -157,6 +184,8 @@
   .patient-actions { width: 100%; }
   .patient-actions .patient-button { flex: 1 1 auto; }
   .patients dl div { display: block; }
+  .patient-filters label { flex-basis: 100%; }
+  .patient-assessment-summary a { margin-left: 0; }
   .patients .posture-link { gap: .5rem; padding: .75rem; font-size: 1rem; }
   .patients .posture-icon { width: 36px; height: 36px; padding: 6px; }
 }
