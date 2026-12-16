@@ -78,7 +78,11 @@ async function serveDemo({ authenticated = true } = {}) {
     throw new Error('The browser build is missing the Standing landmark fixture')
   }
   let signedIn = authenticated
-  let clinicianDisplayName: string | null = null
+  const clinicianPassword = randomUUID()
+  const clinicianSession = {
+    csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
+    display_name: 'Avery Taylor',
+  }
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
@@ -104,22 +108,20 @@ async function serveDemo({ authenticated = true } = {}) {
     const url = new URL(request.url ?? '/', 'http://localhost')
     if (url.pathname.startsWith('/api/clinician/')) {
       const path = url.pathname
+      if (path === '/api/clinician/login' && request.method === 'POST') {
+        const credentials = await body(request)
+        if (credentials.email !== clinicianSession.email || credentials.password !== clinicianPassword) {
+          return json(response, { detail: 'Email or password is incorrect.' }, 401)
+        }
+        signedIn = true
+        return json(response, clinicianSession)
+      }
       if (path === '/api/clinician/session' && request.method === 'GET') {
         if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
-        return json(response, {
-          csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
-          display_name: clinicianDisplayName,
-        })
+        return json(response, clinicianSession)
       }
       if (request.method !== 'GET' && request.headers['x-csrf-token'] !== 'fixture-csrf') {
         return json(response, { detail: 'CSRF token required' }, 403)
-      }
-      if (path === '/api/clinician/profile' && request.method === 'PUT') {
-        clinicianDisplayName = (await body(request) as { display_name: string }).display_name
-        return json(response, {
-          csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z',
-          email: 'doctor@example.test', display_name: clinicianDisplayName,
-        })
       }
       if (path === '/api/clinician/logout' && request.method === 'POST') {
         signedIn = false
@@ -264,7 +266,7 @@ async function serveDemo({ authenticated = true } = {}) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No test origin')
   return {
-    origin: 'http://127.0.0.1:' + address.port, server, modelRequests,
+    origin: 'http://127.0.0.1:' + address.port, server, modelRequests, clinicianPassword,
     captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
@@ -595,7 +597,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, modelRequests, captureCount } = await serveDemo()
+  const { server, origin, executions, modelRequests, captureCount, clinicianPassword } = await serveDemo()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -646,10 +648,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.sidebar-profile-email')
     expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
     expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
-    await visible('#sidebar-profile-name')
-    await fill('#sidebar-profile-name', 'Avery Taylor')
-    await clickText('Save name')
-    await waitFor('document.querySelector(".sidebar-profile-name").textContent === "Avery Taylor"')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile input, .sidebar-profile form")')).toBeNull()
     await visible('.metrics')
     expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), item => item.textContent)'))
       .toEqual(['1', '0', '0'])
@@ -930,6 +930,14 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
         'Unavailable', 'Unavailable'])
     await evaluate('document.querySelector("button.sidebar-profile-action").click()')
     await visible('.login .sign-in')
+    expect(await evaluate('Array.from(document.querySelectorAll(".login label, .login button"), item => item.textContent)'))
+      .toEqual(['Email', 'Password', 'Sign In'])
+    await fill('#email', 'doctor@example.test')
+    await fill('#password', clinicianPassword)
+    await clickText('Sign In')
+    await visible('.sidebar-profile-email')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
     expect(failures).toEqual([])
   } finally {
     server.close()

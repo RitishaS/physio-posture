@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
+from app import provision_clinician
 from app.clinical_auth import PASSWORD_HASHER, SESSION_COOKIE, session_hash
 from app.main import create_app
 from app.models.clinical import ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, StandingCapture
@@ -139,22 +140,29 @@ def test_latest_migrations_preserve_existing_patient_and_clinician(postgres):
         assert database.get(Clinician, clinician_id).display_name is None
 
 
-def test_clinician_profile_name_is_saved_and_returned(postgres, clinical):
+def test_only_admin_provisioning_creates_a_clinician_with_a_saved_username(postgres, clinical, monkeypatch):
     client, password = clinical
-    assert client.put(API + "/profile", json={"display_name": "Avery Taylor"}).status_code == 401
-    headers = sign_in(client, password)
-    assert client.get(API + "/session").json()["display_name"] is None
-    assert client.put(API + "/profile", json={"display_name": "Avery Taylor"},
-                      headers={"Origin": ORIGIN}).status_code == 403
+    email = "admin-provisioned@example.test"
+    credentials = {"email": email, "password": password}
+    origin = {"Origin": ORIGIN}
+    for path in ("/signup", "/sign-up", "/register", "/registration"):
+        assert client.post(API + path, json=credentials, headers=origin).status_code == 404
+    assert client.post(API + "/login", json=credentials, headers=origin).status_code == 401
 
-    updated = client.put(API + "/profile", json={"display_name": " Avery Taylor "}, headers=headers)
-    assert updated.status_code == 200
-    assert updated.json()["display_name"] == "Avery Taylor"
-    assert client.get(API + "/session").json()["display_name"] == "Avery Taylor"
+    entries = iter([email, " Avery Taylor "])
+    monkeypatch.setattr("builtins.input", lambda _: next(entries))
+    monkeypatch.setattr(provision_clinician, "getpass", lambda _: password)
+    monkeypatch.setattr(provision_clinician, "make_engine", lambda: postgres)
+    provision_clinician.main()
 
-    with TestClient(create_app(engine=postgres), base_url=ORIGIN) as fresh_client:
-        sign_in(fresh_client, password)
-        assert fresh_client.get(API + "/session").json()["display_name"] == "Avery Taylor"
+    signed_in = client.post(API + "/login", json=credentials, headers=origin)
+    assert signed_in.status_code == 200
+    assert signed_in.json()["display_name"] == "Avery Taylor"
+    headers = {**origin, "X-CSRF-Token": signed_in.json()["csrf_token"]}
+    assert client.put(API + "/profile", json={"display_name": "Changed"}, headers=headers).status_code == 404
+    session = client.get(API + "/session").json()
+    assert session["display_name"] == "Avery Taylor"
+    assert session["email"] == email
 
 
 def test_clinician_cookie_csrf_and_revocation(postgres, clinical):

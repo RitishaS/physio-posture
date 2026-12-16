@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 import Brand from '../branding/Brand'
 import { clinicalApi, ClinicalError } from '../../features/auth/clinicalApi'
@@ -20,10 +20,6 @@ export default function Sidebar() {
     error?: boolean
     loading: boolean
     signingOut?: boolean
-    editingName?: boolean
-    nameDraft?: string
-    savingName?: boolean
-    nameSaveError?: boolean
   }>({ loading: true })
   const toggle = useRef<HTMLButtonElement>(null)
   const { pathname } = useLocation()
@@ -35,7 +31,6 @@ export default function Sidebar() {
     void clinicalApi.session(request.signal).then(session => {
       if (!request.signal.aborted) setProfile({
         email: session.email, displayName: session.display_name, csrf: session.csrf_token, loading: false,
-        editingName: !session.display_name, nameDraft: session.display_name ?? '',
       })
     }).catch(error => {
       if (!request.signal.aborted) setProfile({
@@ -49,26 +44,6 @@ export default function Sidebar() {
   function closeMenu() {
     setExpanded(false)
     toggle.current?.focus()
-  }
-
-  async function saveDisplayName(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const displayName = profile.nameDraft?.trim()
-    if (!profile.csrf || profile.savingName) return
-    if (!displayName) {
-      setProfile(current => ({ ...current, nameSaveError: true }))
-      return
-    }
-    setProfile(current => ({ ...current, savingName: true, nameSaveError: false }))
-    try {
-      const session = await clinicalApi.saveClinicianProfile(displayName, profile.csrf)
-      setProfile(current => ({
-        ...current, displayName: session.display_name, nameDraft: session.display_name ?? '',
-        editingName: false, savingName: false, nameSaveError: false,
-      }))
-    } catch {
-      setProfile(current => ({ ...current, savingName: false, nameSaveError: true }))
-    }
   }
 
   async function signOut() {
@@ -131,36 +106,13 @@ export default function Sidebar() {
             <div className="sidebar-profile-copy">
               <h2>Physiotherapist Profile</h2>
               {profile.email && <>
-                <p className="sidebar-profile-name">{profile.displayName || 'Name not set'}</p>
+                <p className="sidebar-profile-name">{profile.displayName || profile.email.split('@')[0]}</p>
                 <p className="sidebar-profile-email">{profile.email}</p>
               </>}
             </div>
           </div>
           {profile.loading ? <p className="sidebar-profile-message" role="status">Checking sign-in…</p> :
             profile.email ? <>
-              {profile.editingName ? <form className="sidebar-profile-form" onSubmit={event => void saveDisplayName(event)}>
-                <label htmlFor="sidebar-profile-name">Physiotherapist name</label>
-                <input id="sidebar-profile-name" name="display_name" autoComplete="name" required maxLength={120}
-                  disabled={profile.savingName}
-                  value={profile.nameDraft ?? ''}
-                  onChange={event => setProfile(current => ({ ...current, nameDraft: event.target.value }))} />
-                <div className="sidebar-profile-form-actions">
-                  <button type="submit" className="sidebar-profile-action" disabled={profile.savingName}>
-                    {profile.savingName ? 'Saving…' : 'Save name'}
-                  </button>
-                  {profile.displayName && <button type="button" className="sidebar-profile-edit"
-                    disabled={profile.savingName}
-                    onClick={() => setProfile(current => ({
-                      ...current, editingName: false, nameDraft: current.displayName ?? '', nameSaveError: false,
-                    }))}>Cancel</button>}
-                </div>
-                {profile.nameSaveError && <p className="sidebar-profile-message" role="alert">
-                  Enter a valid name, or try saving again.
-                </p>}
-              </form> : <button type="button" className="sidebar-profile-edit"
-                onClick={() => setProfile(current => ({
-                  ...current, editingName: true, nameDraft: current.displayName ?? '', nameSaveError: false,
-                }))}>Edit name</button>}
               <button type="button" className="sidebar-profile-action" disabled={profile.signingOut}
                 onClick={() => void signOut()}>{profile.signingOut ? 'Signing out…' : 'Sign Out'}</button>
               {profile.error && <p className="sidebar-profile-message" role="alert">Sign-out failed. Try again.</p>}
