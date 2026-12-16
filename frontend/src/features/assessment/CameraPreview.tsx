@@ -1,32 +1,56 @@
 import { useEffect, useRef, useState } from 'react'
-import { views } from './assessmentConfig'
+import { defaultPoseModel, poseModels, type PoseModel } from '../../../../shared/pose/poseModels'
+import { views, type View } from './assessmentConfig'
 import { createCameraCapture } from './cameraCapture'
 import type { CameraState } from './cameraCapture'
-import type { PosePreviewOptions, startPosePreview } from './livePosePreview'
+import type { PosePreviewFrame, PosePreviewOptions, PosePreviewStatus, startPosePreview } from './livePosePreview'
+import type { StandingTrace } from './standingTrace'
 
 const cameraLabels = { off: 'Off', requesting: 'Requesting access', stopping: 'Waiting for the camera request to finish',
   live: 'Live', error: 'Unavailable' }
+const loadingPose = { message: 'Loading local pose model' }
 
-export default function CameraPreview({ mode, view, preferences, enabled }: PosePreviewOptions & { enabled: boolean }) {
+export default function CameraPreview({
+  mode, view, preferences, enabled, authorizeStart, help, onCompare, onCameraState, onPoseStatus, onFrame, viewLabel,
+  lockModel = false, staticAngleLabels = false,
+}:
+  PosePreviewOptions & {
+    enabled: boolean; authorizeStart?: (signal: AbortSignal) => Promise<boolean>; help?: string
+    onCompare?: (view: View, trace: StandingTrace) => void
+    onCameraState?: (state: CameraState) => void
+    onPoseStatus?: (status: PosePreviewStatus) => void
+    onFrame?: PosePreviewFrame
+    viewLabel?: string
+    lockModel?: boolean
+    staticAngleLabels?: boolean
+  }) {
   const video = useRef<HTMLVideoElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const capture = useRef<ReturnType<typeof createCameraCapture> | undefined>(undefined)
   const preview = useRef<ReturnType<typeof startPosePreview> | undefined>(undefined)
   const options = useRef({ mode, view, preferences })
   const [camera, setCamera] = useState<CameraState>({ status: 'off' })
-  const [poseStatus, setPoseStatus] = useState('Loading local pose model')
+  const [model, setModel] = useState(defaultPoseModel)
+  const [poseStatus, setPoseStatus] = useState<PosePreviewStatus>(loadingPose)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [traceErrorView, setTraceErrorView] = useState<View>()
+  const approval = useRef<AbortController | undefined>(undefined)
 
   useEffect(() => {
     const source = video.current
     if (!source) return
     const session = createCameraCapture(source, next => {
-      if (next.status === 'live') setPoseStatus('Loading local pose model')
+      if (next.status === 'live') {
+        setPoseStatus(loadingPose)
+        setTraceErrorView(undefined)
+      }
       setCamera(next)
     })
     capture.current = session
     window.addEventListener('pagehide', session.stop)
     return () => {
       window.removeEventListener('pagehide', session.stop)
+      approval.current?.abort()
       session.dispose()
       capture.current = undefined
     }
@@ -43,25 +67,49 @@ export default function CameraPreview({ mode, view, preferences, enabled }: Pose
     if (camera.status !== 'live' || !source || !overlay) return
     let active = true
     void import('./livePosePreview').then(({ startPosePreview }) => {
-      if (active) preview.current = startPosePreview(source, overlay, camera.stream, setPoseStatus, options.current)
+      if (active) preview.current = startPosePreview(source, overlay, camera.stream, model, setPoseStatus,
+        options.current, onFrame, staticAngleLabels)
     }).catch(() => {
-      if (active) setPoseStatus('Pose overlay unavailable. Restart the camera to retry.')
+      if (active) setPoseStatus({ message: 'Pose overlay unavailable. Reload the page and start the camera again.' })
     })
     return () => {
       active = false
       preview.current?.dispose()
       preview.current = undefined
     }
-  }, [camera])
+  }, [camera, model, onFrame, staticAngleLabels])
 
   const live = camera.status === 'live'
-  const canStart = enabled && (camera.status === 'off' || camera.status === 'error')
+  const diagnostics = live ? poseStatus.diagnostics : undefined
+  const latency = diagnostics?.inference?.meanMs
+  const canStart = enabled && !authorizing && (camera.status === 'off' || camera.status === 'error')
+  useEffect(() => onCameraState?.(camera), [camera, onCameraState])
+  useEffect(() => onPoseStatus?.(poseStatus), [poseStatus, onPoseStatus])
+  async function start() {
+    const current = capture.current
+    if (!canStart || !current || approval.current) return
+    if (!authorizeStart) {
+      await current.start()
+      return
+    }
+    const check = new AbortController()
+    approval.current = check
+    setAuthorizing(true)
+    try {
+      if (await authorizeStart(check.signal) && !check.signal.aborted && capture.current === current) {
+        await current.start()
+      }
+    } finally {
+      approval.current = undefined
+      if (capture.current === current) setAuthorizing(false)
+    }
+  }
   return <section className="camera-area" aria-label="Camera preview">
     <div className="camera-surface">
       <video ref={video} className={preferences.mirror ? 'camera-mirrored' : undefined} aria-label="Local camera feed"
         hidden={!live} muted autoPlay playsInline />
       <canvas ref={canvas} hidden={!live} aria-hidden="true" />
-      <span>{views[view]} view</span>
+      <span>{viewLabel ?? `${views[view]} view`}</span>
       {!live && <>
         <svg width="36" height="36" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -73,13 +121,40 @@ export default function CameraPreview({ mode, view, preferences, enabled }: Pose
     <div className="assessment-row">
       <div className="assessment-buttons">
         <button type="button" disabled={!canStart} aria-describedby="camera-help"
-          onClick={() => void capture.current?.start()}>Start Camera</button>
+          onClick={() => void start()}>{authorizing ? 'Opening camera…' : 'Start Camera'}</button>
         <button type="button" disabled={!live && camera.status !== 'requesting'}
           onClick={() => capture.current?.stop()}>Stop Camera</button>
       </div>
-      <p role="status">Camera: {cameraLabels[camera.status]} · Pose detection: {live ? poseStatus : 'Unavailable'}</p>
+      <label className="pose-model-control">
+        Pose model
+        <select name="poseModel" value={model} disabled={!enabled || lockModel} onChange={event => {
+          setPoseStatus(loadingPose)
+          setModel(event.currentTarget.value as PoseModel)
+        }}>
+          {Object.entries(poseModels).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
     </div>
-    <p id="camera-help">{enabled ? 'For consenting non-patient testing. Video stays in this browser.' : 'Select a demo patient to start the camera preview.'}</p>
+    <p role="status">Camera: {cameraLabels[camera.status]} · Pose detection: {live ? poseStatus.message : 'Unavailable'}</p>
+    <dl className="pose-diagnostics" aria-label="Pose detection diagnostics">
+      <div><dt>Landmarks</dt><dd>{diagnostics?.landmarkCount ?? '—'}</dd></div>
+      <div><dt>Detection FPS</dt><dd>{diagnostics?.fps ? diagnostics.fps.toFixed(1) : '—'}</dd></div>
+      <div><dt>Mean inference time</dt><dd>{latency === undefined ? '—' : `${latency.toFixed(1)} ms`}</dd></div>
+    </dl>
+    <p id="camera-help">{help ?? (enabled ? 'For consenting non-patient testing. Video stays in this browser.' : 'Select a demo patient to start the camera preview.')}</p>
     {camera.status === 'error' && <p role="alert">{camera.message}</p>}
+    {onCompare && <div className="standing-capture">
+      <div className="assessment-buttons"><button type="button" disabled={!live || !diagnostics?.personDetected} onClick={() => {
+        const trace = preview.current?.readStandingTrace()
+        if (!trace) {
+          setTraceErrorView(view)
+          return
+        }
+        setTraceErrorView(undefined)
+        onCompare(view, trace)
+      }}>Set as previous pose</button></div>
+      <p>Captures a pose trace for this session.</p>
+      {live && traceErrorView === view && <p role="alert">Keep your shoulders and ankles in frame, then try again.</p>}
+    </div>}
   </section>
 }

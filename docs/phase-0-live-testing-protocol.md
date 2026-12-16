@@ -37,7 +37,7 @@ Complete one environment record per distinct setup. Copy it when the machine, br
 - [ ] Confirm a working webcam and a supported browser. Record the actual browser version and use localhost or an approved secure origin.
 - [ ] Verify that the checkout is the latest applicable prototype version and record the commit. If the working tree is modified, record the differences that affect reproducibility.
 - [ ] Confirm the local Full and Lite model assets and verify their SHA-256 hashes against the [POC README](../poc/README.md).
-- [ ] Confirm the local WASM loaders and binaries are present under `poc/public/mediapipe/wasm/`.
+- [ ] Confirm the app serves the WASM loaders and binaries from its own `/mediapipe/wasm/` path.
 - [ ] Obtain consent from non-patient volunteers and assign anonymous IDs before testing.
 - [ ] Clear the test space, provide adequate lighting, position the camera securely, and confirm that the relevant landmarks are visible for the baseline view.
 - [ ] Agree with the physiotherapist on safe movements, measurement setup, and an appropriate independent reference instrument or method before collecting quantitative pairs.

@@ -12,8 +12,6 @@ it('creates repeatable examples with unique IDs and valid patient references', (
   data.patients.forEach((patient, i) => {
     expect(patient.id).toBe('DEMO-00' + (i + 1))
     expect(patient.fullName).toBeTruthy()
-    expect(patient.cameraConsent).toBe('Not recorded')
-    expect(patient.imageConsent).toBe('Not recorded')
   })
   expect(new Set(data.assessments.map(row => row.id)).size).toBe(data.assessments.length)
   expect(data.assessments.every(row => patients.has(row.patientId))).toBe(true)

@@ -20,16 +20,10 @@ it('identifies demo data and derives visible metrics from supplied records', () 
   expect(html).not.toMatch(/score|diagnosis|°|<video/i)
 })
 
-it('links the selector, both previews and Add Patient', () => {
+it('keeps Add Patient and removes the standalone posture assessment links', () => {
   const html = render()
-  expect(html).toContain('href="/assessments"')
-  expect(html).toContain('New assessment')
   expect(html).toMatch(/href="\/patients\/new"[^>]*>Add Patient/)
-  expect(html).toContain('Preview only')
-  for (const mode of ['standing', 'sitting']) {
-    expect(html).toContain('href="/assessments/' + mode + '"')
-  }
-  expect(html.match(/Open assessment/g)).toHaveLength(2)
+  expect(html).not.toMatch(/href="\/assessments|New assessment|Posture assessments|Open assessment/)
 })
 
 it('keeps table headers, machine-readable times and five recent rows', () => {

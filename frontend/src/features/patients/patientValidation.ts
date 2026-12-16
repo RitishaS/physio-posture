@@ -1,6 +1,6 @@
 import { ageAt, emptyFields, type PatientFields } from './patientData'
 
-export type FieldErrors = Partial<Record<keyof PatientFields, string>>
+type FieldErrors = Partial<Record<keyof PatientFields, string>>
 
 // Demo format only. No country lookup, ownership check or phone verification.
 export const contactHelp = 'Use 7–15 digits. A leading +, spaces, parentheses and hyphens are allowed.'

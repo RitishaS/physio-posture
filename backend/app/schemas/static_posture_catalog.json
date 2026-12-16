@@ -1,0 +1,42 @@
+{
+  "category": "static-posture",
+  "name": "Static Posture Analysis",
+  "groups": [
+    {
+      "name": "Basic Posture Views",
+      "assessments": [
+        { "id": "posture-anterior", "name": "Posture Anterior View" },
+        { "id": "posture-posterior", "name": "Posture Posterior View" },
+        { "id": "posture-left", "name": "Posture Left View" },
+        { "id": "posture-right", "name": "Posture Right View" }
+      ]
+    },
+    {
+      "name": "Yoga / Asana Postures",
+      "assessments": [
+        { "id": "cobra", "name": "Cobra Pose" },
+        { "id": "bridge", "name": "Bridge Pose" },
+        { "id": "butterfly", "name": "Butterfly Pose" },
+        { "id": "reverse-table-top", "name": "Reverse Table Top" },
+        { "id": "tree", "name": "Tree Pose" },
+        { "id": "triangle", "name": "Triangle Pose" },
+        { "id": "child", "name": "Child Pose" },
+        { "id": "standing-forward-fold", "name": "Standing Forward Fold Pose" },
+        { "id": "reverse-plank", "name": "Reverse Plank Pose" },
+        { "id": "bow", "name": "Bow Pose" },
+        { "id": "chair", "name": "Chair Pose" }
+      ]
+    }
+  ],
+  "flexibilityTypes": [
+    { "id": "cervical-flexibility", "name": "Cervical Flexibility" },
+    { "id": "knee-flexibility", "name": "Knee Flexibility" },
+    { "id": "ankle-flexibility", "name": "Ankle Flexibility" },
+    { "id": "wrist-flexibility", "name": "Wrist Flexibility" },
+    { "id": "shoulder-flexibility", "name": "Shoulder Flexibility" },
+    { "id": "back-flexibility", "name": "Back Flexibility" },
+    { "id": "back-strength", "name": "Back Strength" },
+    { "id": "glute-flexibility", "name": "Glute Flexibility" },
+    { "id": "posture", "name": "Posture" }
+  ]
+}

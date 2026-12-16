@@ -7,13 +7,10 @@ export const emptyFields = {
 export type PatientFields = typeof emptyFields
 export type DemoPatient = Readonly<PatientFields & {
   id: string
-  cameraConsent: 'Not recorded'
-  imageConsent: 'Not recorded'
 }>
 
 export function newPatient(number: number, fields: PatientFields): DemoPatient {
-  return { ...fields, id: 'DEMO-' + String(number).padStart(3, '0'),
-    cameraConsent: 'Not recorded', imageConsent: 'Not recorded' }
+  return { ...fields, id: 'DEMO-' + String(number).padStart(3, '0') }
 }
 
 export function demoPatients() {

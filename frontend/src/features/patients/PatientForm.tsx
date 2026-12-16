@@ -71,7 +71,7 @@ export default function PatientForm({ patient }: { patient?: DemoPatient }) {
       {field('medicalHistory', 'Relevant medical history', 'textarea')}
     </section>
     <div className="patient-actions">
-      <Link className="patient-button" to={patient ? '/patients/' + patient.id : '/patients'} replace>Cancel</Link>
+      <Link className="patient-button" to={patient ? '/patients/' + patient.id : '/demo/patients'} replace>Cancel</Link>
       <button className="patient-button primary" type="submit">{patient ? 'Save Changes' : 'Save Patient'}</button>
     </div>
   </form>

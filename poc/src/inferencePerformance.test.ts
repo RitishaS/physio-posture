@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createInferencePerformance, inferenceWindowSize } from './inferencePerformance'
+import { createInferencePerformance, inferenceWindowSize } from '../../shared/pose/inferencePerformance'
 
 describe('Inference performance', () => {
   it('calculates arithmetic mean, even median and nearest-rank P95', () => {

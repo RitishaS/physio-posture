@@ -182,7 +182,7 @@ For each future change, record the decision it amends, the reason, alternatives,
 - [Project rules](../AGENTS.md), [repository overview](../README.md), and [existing project decisions](decisions.md) establish the standing stack and constraints.
 - [Client ROM references](client-rom-reference-values.md) and [movement feasibility matrix](movement-feasibility-matrix.md) are the source for reference values and the 43-entry register.
 - [Clinical clarification register](client-clinical-clarifications.md) and [visual assessment requirements](client-visual-assessment-requirements.md) distinguish owner selection, client verbal guidance, and pending approvals.
-- [Phase 0 live testing protocol](phase-0-live-testing-protocol.md) and [POC README](../poc/README.md) supply the 49-case/trial plan and reported implementation evidence. Relevant entry points include [camera control](../poc/src/App.tsx), [detection](../poc/src/poseDetection.ts), [geometry and quality](../poc/src/jointMeasurements.ts), and [CSP](../poc/vite.config.ts).
+- [Phase 0 live testing protocol](phase-0-live-testing-protocol.md) and [POC README](../poc/README.md) supply the 49-case/trial plan and reported implementation evidence. Relevant entry points include [camera control](../poc/src/App.tsx), [detection](../shared/pose/poseDetection.ts), [geometry and quality](../shared/pose/jointMeasurements.ts), and [CSP](../poc/vite.config.ts).
 - Step 10P.4C is the source for owner approval of all ten amendments. The exact Phase 2 schema, release gate demos, later release sequence, image and report policies, and clinical acceptance criteria remain open.
 
 ### Original sources

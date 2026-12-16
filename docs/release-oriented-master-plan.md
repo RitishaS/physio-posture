@@ -49,7 +49,7 @@ No dependencies, applications, or deployment configuration are added by this pla
 - **Last reported evidence:** 114 automated tests passed across eight files. Production builds passed on both computers. Camera-off Chrome GPU initialization, switching, and CSP blocking were reported. Basic live skeleton and neck visualization was reported. These are prior results. This planning task did not rerun them.
 - **Still pending:** Detailed live performance, numerical agreement, skeleton reliability, camera recovery, live privacy, and the feasibility report. A working webcam on the testing setup and clinician-approved acceptance criteria remain blockers. The six outputs are experimental geometric angles. Live anatomical or clinical accuracy has not been established.
 
-[POC README](../poc/README.md) · [Camera lifecycle](../poc/src/App.tsx) · [Model initialization](../poc/src/poseLandmarker.ts) · [Detection loop](../poc/src/poseDetection.ts) · [Renderer](../poc/src/skeletonRenderer.ts) · [Measurements](../poc/src/jointMeasurements.ts) · [Quality checks](../poc/src/measurementQuality.ts) · [Performance](../poc/src/inferencePerformance.ts) · [CSP](../poc/vite.config.ts)
+[POC README](../poc/README.md) · [Camera lifecycle](../poc/src/App.tsx) · [Model initialization](../shared/pose/poseLandmarker.ts) · [Detection loop](../shared/pose/poseDetection.ts) · [Renderer](../shared/pose/skeletonRenderer.ts) · [Measurements](../shared/pose/jointMeasurements.ts) · [Quality checks](../shared/pose/measurementQuality.ts) · [Performance](../shared/pose/inferencePerformance.ts) · [CSP](../poc/vite.config.ts)
 
 ## 6. Remaining Phase 0 execution plan
 

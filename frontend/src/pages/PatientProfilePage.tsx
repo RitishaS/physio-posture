@@ -1,45 +1,32 @@
-import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useDemoData } from '../features/demo/DemoDataProvider'
 import { ageAt } from '../features/patients/patientData'
 import DemoDataNotice from '../features/patients/DemoDataNotice'
-import ConsentStatus from '../features/patients/ConsentStatus'
 import PatientAssessmentHistory from '../features/patients/PatientAssessmentHistory'
-import AssessmentCard from '../features/dashboard/AssessmentCard'
 import { MissingPatient } from './PatientFormPage'
+import { isClinicalPatientId } from '../features/patients/clinicalPatientRoute'
+import ClinicalPatientProfile from './ClinicalPatientProfile'
 
 export default function PatientProfilePage() {
   const { patientId } = useParams()
   const { data, today } = useDemoData()
-  const [choosing, setChoosing] = useState(false)
-  const start = useRef<HTMLButtonElement>(null)
   const patient = data.patients.find(row => row.id === patientId)
-  if (!patient) return <MissingPatient />
+  if (!patient) return isClinicalPatientId(patientId)
+    ? <ClinicalPatientProfile key={patientId} patientId={patientId} today={today} /> : <MissingPatient />
   const dob = patient.dateOfBirth.split('-').reverse().join('/')
   const age = ageAt(patient.dateOfBirth, today)
   return <div className="patients">
-    <Link to="/patients">← Back to patients</Link>
+    <Link to="/demo/patients">← Back to demo patients</Link>
     <header className="patient-bar">
       <div><h1>Patient profile</h1><p>{patient.id}</p></div>
       <div className="patient-actions">
         <Link className="patient-button" to={'/patients/' + patient.id + '/edit'}>Edit Patient</Link>
-        <button className="patient-button primary" ref={start} aria-expanded={choosing}
-          aria-controls="assessment-choice" onClick={() => setChoosing(!choosing)}>Start New Assessment</button>
+        <Link className="patient-button" to={'/patients/' + patient.id + '/self-assessment'}>Edit Self-Assessment</Link>
+        <Link className="patient-button primary" to={'/patients/' + patient.id + '/assessment'}>Start Assessment</Link>
       </div>
     </header>
     <DemoDataNotice />
-    <section id="assessment-choice" className="patient-panel" hidden={!choosing}>
-      <div className="patient-bar">
-        <h2>Choose assessment type</h2>
-        <button className="patient-clear" onClick={() => { setChoosing(false); start.current?.focus() }}>Cancel</button>
-      </div>
-      <p>Preview only. Choose Standing or Sitting to explore settings. No assessment is recorded.</p>
-      <div className="posture-links">
-        <AssessmentCard mode="standing" patientId={patient.id} />
-        <AssessmentCard mode="sitting" patientId={patient.id} />
-      </div>
-    </section>
-    <div className="patient-grid profile">
+    <div className="profile">
       <section className="patient-panel">
         <h2>{patient.fullName}</h2>
         <dl>
@@ -49,7 +36,6 @@ export default function PatientProfilePage() {
           <div><dt>Email</dt><dd>{patient.email || 'Not provided'}</dd></div>
         </dl>
       </section>
-      <ConsentStatus patient={patient} />
     </div>
     <section className="patient-panel clinical">
       <h2>Clinical information</h2>

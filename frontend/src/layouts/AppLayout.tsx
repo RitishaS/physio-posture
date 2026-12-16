@@ -2,11 +2,11 @@ import { Outlet } from 'react-router'
 import Sidebar from '../components/navigation/Sidebar'
 import './AppLayout.css'
 
-export default function AppLayout() {
+export default function AppLayout({ assessmentSession = false }: { assessmentSession?: boolean }) {
   return (
-    <div className="shell">
+    <div className={assessmentSession ? 'shell assessment-shell' : 'shell'}>
       <a className="skip" href="#main">Skip to content</a>
-      <Sidebar />
+      {!assessmentSession && <Sidebar />}
       <main id="main" tabIndex={-1}>
         <Outlet />
         <p className="notice">

@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { measureJointAngles } from './jointMeasurements'
+import { measureJointAngles } from '../../shared/pose/jointMeasurements'
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn(),
@@ -22,13 +22,13 @@ vi.mock('react', async (importOriginal) => ({
   useState: mocks.useState,
 }))
 
-vi.mock('./poseLandmarker', () => ({
+vi.mock('../../shared/pose/poseLandmarker', () => ({
   defaultPoseModel: 'full',
   poseModels: { full: { label: 'Full' }, lite: { label: 'Lite' } },
   createPoseLandmarkerSession: () => ({ acquire: mocks.acquire }),
 }))
 
-vi.mock('./skeletonRenderer', () => ({
+vi.mock('../../shared/pose/skeletonRenderer', () => ({
   createSkeletonRenderer: () => ({
     render: mocks.renderSkeleton,
     clearAngles: mocks.clearAngles,

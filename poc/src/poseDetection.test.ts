@@ -1,8 +1,8 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { PoseLandmarkerResult } from '@mediapipe/tasks-vision'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createPoseDetection, idlePoseDiagnostics } from './poseDetection'
-import { createPoseLandmarkerSession } from './poseLandmarker'
+import { createPoseDetection, idlePoseDiagnostics } from '../../shared/pose/poseDetection'
+import { createPoseLandmarkerSession } from '../../shared/pose/poseLandmarker'
 
 vi.mock('@mediapipe/tasks-vision', () => ({
   FilesetResolver: { forVisionTasks: vi.fn() },

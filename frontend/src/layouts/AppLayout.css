@@ -3,6 +3,7 @@
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100vh;
 }
+.shell.assessment-shell { grid-template-columns: minmax(0, 1fr); }
 .shell > main {
   width: min(100%, 64rem);
   margin-inline: auto;

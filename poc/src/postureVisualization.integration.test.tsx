@@ -142,6 +142,7 @@ it.skipIf(!browser)('renders all 32 static combinations through React, detection
   // Bundle the real entry point in memory. Only the model source is replaced.
   const output = await build({
     configFile: false, logLevel: 'silent', publicDir: false,
+    resolve: { dedupe: ['@mediapipe/tasks-vision'] },
     build: { write: false, rolldownOptions: { input: 'src/main.tsx' } },
     plugins: [{
       name: 'synthetic-pose',
