@@ -3,7 +3,7 @@ import type { PatientProfile } from '../auth/clinicalApi'
 import type { ClinicalWorkspace } from './clinicalWorkspace'
 import {
   assessmentDetails, assessmentStatusName, assessmentTypeName, emptyFilters, filterHistory,
-  formatRecordedTime, type HistoryFilters,
+  earlierAssessments, formatRecordedTime, historyStatus, type HistoryFilters,
 } from './assessmentHistory'
 
 const patients: PatientProfile[] = [
@@ -48,6 +48,25 @@ describe('Clinical assessment history', () => {
     expect(result.error).toContain('on or before')
     expect(result.rows).toEqual([])
     expect(filterHistory(records, { ...emptyFilters, query: 'missing' }).error).toBeUndefined()
+  })
+
+  it('combines statuses with search, dates and types and keeps stopped records incomplete after review', () => {
+    expect(matches({ query: 'asha', kind: 'full', status: 'completed', from: '2026-12-10' })).toEqual(['full-1'])
+    expect(matches({ kind: 'full', status: 'pending-review' })).toEqual([])
+    expect(matches({ query: 'patient-2', status: 'pending-review', from: '2026-12-10', to: '2026-12-10' })).toEqual(['standing-1'])
+    expect(matches({ status: 'incomplete' })).toEqual(['full-2'])
+    expect(historyStatus({ status: 'completed', finalized: false })).toBe('pending-review')
+    expect(historyStatus({ status: 'in_progress', finalized: false })).toBe('incomplete')
+    expect(historyStatus({ status: 'stopped', finalized: true })).toBe('incomplete')
+  })
+
+  it('only offers earlier records for the same patient, type and Standing view', () => {
+    const [full, standing, current] = records.assessments
+    const entries = [...records.assessments, { ...full, id: 'same-time', recorded_at: current.recorded_at },
+      { ...full, id: 'other-patient', patientId: standing.patientId },
+      { ...standing, id: 'other-view', view: 'lateral', recorded_at: date(9) }]
+    expect(earlierAssessments(entries, current).map(record => record.id)).toEqual(['full-1'])
+    expect(earlierAssessments(entries, standing)).toEqual([])
   })
 
   it('resolves exact records and reports their stored kind and review state', () => {

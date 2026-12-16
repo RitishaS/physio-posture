@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  clinicalApi, ClinicalError, type ClinicalPatient, type PatientAssessment, type PatientProfile,
+  clinicalApi, ClinicalError, type ClinicalPatient, type PatientAssessment, type PatientProfile, type SavedStandingAssessment,
 } from '../auth/clinicalApi'
 import type { AssessmentExecution } from './executionState'
 
@@ -17,7 +17,7 @@ export interface ClinicalWorkspace {
   assessments: ClinicalAssessmentRecord[]
 }
 
-export async function loadClinicalWorkspace(signal: AbortSignal): Promise<ClinicalWorkspace> {
+export async function loadClinicalWorkspace(signal: AbortSignal, includeIncomplete = false): Promise<ClinicalWorkspace> {
   const session = await clinicalApi.session(signal)
   const summaries: ClinicalPatient[] = []
   for (let offset = 0; ; offset += pageSize) {
@@ -29,7 +29,7 @@ export async function loadClinicalWorkspace(signal: AbortSignal): Promise<Clinic
   const patients: PatientProfile[] = []
   for (let offset = 0; offset < summaries.length; offset += profileConcurrency) {
     const batch = await Promise.all(summaries.slice(offset, offset + profileConcurrency).map(patient =>
-      clinicalApi.patientProfile(patient.id, signal)))
+      clinicalApi.patientProfile(patient.id, signal, includeIncomplete)))
     patients.push(...batch)
   }
   const assessments = patients.flatMap(patient => patient.assessments.map(assessment => ({
@@ -52,7 +52,7 @@ export function summarizeClinicalWorkspace(data: ClinicalWorkspace, reference: D
   }
 }
 
-export function useClinicalWorkspace() {
+export function useClinicalWorkspace(includeIncomplete = false) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<{
     data?: ClinicalWorkspace
@@ -63,7 +63,7 @@ export function useClinicalWorkspace() {
   useEffect(() => {
     const request = new AbortController()
     setState({ loading: true })
-    void loadClinicalWorkspace(request.signal).then(data => {
+    void loadClinicalWorkspace(request.signal, includeIncomplete).then(data => {
       if (!request.signal.aborted) setState({ data, loading: false })
     }).catch(error => {
       if (!request.signal.aborted) setState({
@@ -72,9 +72,34 @@ export function useClinicalWorkspace() {
       })
     })
     return () => request.abort()
-  }, [attempt])
+  }, [attempt, includeIncomplete])
 
   return { ...state, retry: () => setAttempt(value => value + 1) }
+}
+
+export type SavedAssessment = { kind: 'full'; data: AssessmentExecution } | { kind: 'standing'; data: SavedStandingAssessment }
+
+export function useSavedAssessment(record?: ClinicalAssessmentRecord) {
+  const { id, kind, patientId } = record ?? {}
+  const key = `${patientId}:${kind}:${id}`
+  const [state, setState] = useState<{ key: string; data?: SavedAssessment; error?: number }>()
+
+  useEffect(() => {
+    if (!id || !kind || !patientId) return
+    const request = new AbortController()
+    const load: Promise<SavedAssessment> = kind === 'full'
+      ? clinicalApi.assessmentExecution(id, request.signal).then(data => ({ kind, data }))
+      : clinicalApi.savedStandingAssessment(patientId, id, request.signal).then(data => ({ kind, data }))
+    void load.then(data => {
+      if (!request.signal.aborted) setState({ key, data })
+    }).catch(error => {
+      if (!request.signal.aborted) setState({ key, error: error instanceof ClinicalError ? error.status : 503 })
+    })
+    return () => request.abort()
+  }, [id, kind, patientId, key])
+
+  return state?.key === key ? { data: state.data, error: state.error, loading: false } :
+    { loading: Boolean(id && kind && patientId) }
 }
 
 export function useClinicalAssessmentExecution(id?: string, kind?: PatientAssessment['kind']) {

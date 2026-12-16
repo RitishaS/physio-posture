@@ -78,7 +78,11 @@ async function serveDemo({ authenticated = true } = {}) {
     throw new Error('The browser build is missing the Standing landmark fixture')
   }
   let signedIn = authenticated
-  let clinicianDisplayName: string | null = null
+  const clinicianPassword = randomUUID()
+  const clinicianSession = {
+    csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
+    display_name: 'Avery Taylor',
+  }
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
@@ -86,10 +90,12 @@ async function serveDemo({ authenticated = true } = {}) {
   const executionSteps = [
     { assessment_id: 'cobra', sequence: 1, duration_seconds: 2, flexibility_type: 'back-strength' },
     { assessment_id: 'posture-left', sequence: 2, duration_seconds: 1, flexibility_type: null },
-    { assessment_id: 'chair', sequence: 3, duration_seconds: 1, flexibility_type: null },
+    { assessment_id: 'sitting-cervical-flexion', sequence: 3, duration_seconds: 1, flexibility_type: 'cervical-flexibility' },
+    { assessment_id: 'chair', sequence: 4, duration_seconds: 1, flexibility_type: null },
   ]
   const captures = new Map<string, { id: string; patient_id: string; image_permitted: boolean }>()
   const executions = new Map<string, Record<string, unknown>>()
+  let reportPdf: Buffer | undefined
   function json(response: import('node:http').ServerResponse, value: unknown, status = 200) {
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     response.end(JSON.stringify(value))
@@ -104,22 +110,37 @@ async function serveDemo({ authenticated = true } = {}) {
     const url = new URL(request.url ?? '/', 'http://localhost')
     if (url.pathname.startsWith('/api/clinician/')) {
       const path = url.pathname
+      const reportPath = path.match(/^\/api\/clinician\/assessment-reports\/([^/]+)(\/pdf)?$/)
+      if (reportPath) {
+        if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
+        const record = executions.get(reportPath[1])
+        const patient = record && patients.get(String(record.patient_id))
+        if (!record || !patient) return json(response, { detail: 'Not found' }, 404)
+        if (reportPath[2] && reportPdf) {
+          response.writeHead(200, { 'Content-Type': 'application/pdf' })
+          return response.end(reportPdf)
+        }
+        const field = (label: string, value: string) => ({ label, value })
+        return json(response, { assessment_id: record.id, kind: 'full', revision: record.revision, sections: [
+          { title: 'Patient information', fields: [field('Patient name', patient.full_name), field('Patient ID', patient.id)], groups: [] },
+          { title: 'Assessment results', fields: [], message: 'Unavailable - no posture images were saved.', groups: [] },
+          { title: 'Clinical review', fields: [field('Review status', record.finalized ? 'Finalized' : 'Pending review')], groups: [] },
+        ] })
+      }
+      if (path === '/api/clinician/login' && request.method === 'POST') {
+        const credentials = await body(request)
+        if (credentials.email !== clinicianSession.email || credentials.password !== clinicianPassword) {
+          return json(response, { detail: 'Email or password is incorrect.' }, 401)
+        }
+        signedIn = true
+        return json(response, clinicianSession)
+      }
       if (path === '/api/clinician/session' && request.method === 'GET') {
         if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
-        return json(response, {
-          csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
-          display_name: clinicianDisplayName,
-        })
+        return json(response, clinicianSession)
       }
       if (request.method !== 'GET' && request.headers['x-csrf-token'] !== 'fixture-csrf') {
         return json(response, { detail: 'CSRF token required' }, 403)
-      }
-      if (path === '/api/clinician/profile' && request.method === 'PUT') {
-        clinicianDisplayName = (await body(request) as { display_name: string }).display_name
-        return json(response, {
-          csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z',
-          email: 'doctor@example.test', display_name: clinicianDisplayName,
-        })
       }
       if (path === '/api/clinician/logout' && request.method === 'POST') {
         signedIn = false
@@ -157,7 +178,8 @@ async function serveDemo({ authenticated = true } = {}) {
           return json(response, updated)
         }
         if (request.method === 'GET') {
-          const assessments = [...executions.values()].filter(record => record.patient_id === patient.id && record.status !== 'in_progress')
+          const assessments = [...executions.values()].filter(record => record.patient_id === patient.id &&
+            (record.status !== 'in_progress' || url.searchParams.get('include_incomplete') === 'true'))
             .reverse().map(record => ({ id: record.id, kind: 'full', recorded_at: record.created_at,
               status: record.status, finalized: record.finalized, view: null, side: null }))
           return json(response, { ...patient, assessments: url.searchParams.has('include_assessments') ? assessments : [] })
@@ -263,7 +285,8 @@ async function serveDemo({ authenticated = true } = {}) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No test origin')
   return {
-    origin: 'http://127.0.0.1:' + address.port, server, modelRequests,
+    origin: 'http://127.0.0.1:' + address.port, server, modelRequests, clinicianPassword,
+    setReportPdf: (pdf: Buffer) => { reportPdf = pdf },
     captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
@@ -310,7 +333,8 @@ async function connect(profile: string, origin: string, failures: string[], came
         const target = new URL(url)
         const expectedPose = cameraTest.enabled && poseAssets.has(target.pathname.slice(1))
         const expectedClinicalApi = (cameraTest.enabled && target.pathname.startsWith('/api/clinician/')) ||
-          (method === 'GET' && target.pathname === '/api/clinician/session')
+          (method === 'GET' && (target.pathname === '/api/clinician/session' ||
+            target.pathname.startsWith('/api/clinician/assessment-reports/')))
         if (target.origin !== origin || /\/consent(?:\/|$)/.test(target.pathname) ||
           (!expectedClinicalApi && method !== 'GET') ||
           (['Fetch', 'XHR', 'Ping'].includes(params.type) &&
@@ -320,7 +344,8 @@ async function connect(profile: string, origin: string, failures: string[], came
       }
     }
     if (method === 'Network.responseReceived' && params.response.status >= 400 &&
-      !(params.response.status === 401 && params.response.url === origin + '/api/clinician/session') &&
+      !(params.response.status === 401 && (params.response.url === origin + '/api/clinician/session' ||
+        params.response.url.startsWith(origin + '/api/clinician/assessment-reports/'))) &&
       !(cameraTest.enabled && params.response.status === 404 && (
         (!hasFullModel && params.response.url === `${origin}/${modelAsset('full')}`) ||
         (!hasLiteModel && params.response.url === `${origin}/${modelAsset('lite')}`)
@@ -438,7 +463,10 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await text('Self Assessment List')
     await text('Static Posture Analysis')
     await text('No assessments added.')
-    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(16)
+    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(22)
+    expect(await evaluate('Array.from(document.querySelectorAll("optgroup[label=\\"Sitting Posture\\"] option"), option => option.textContent)'))
+      .toEqual(['Cervical Flexion', 'Cervical Extension', 'Cervical Rotation Right', 'Cervical Rotation Left',
+        'Cervical Lateral Flexion Right', 'Cervical Lateral Flexion Left'])
     for (const assessment of ['posture-left', 'cobra', 'chair']) {
       await fill(assessmentSelect, assessment)
       await click('.self-add button')
@@ -594,7 +622,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, modelRequests, captureCount } = await serveDemo()
+  const { server, origin, executions, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveDemo()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -645,10 +673,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.sidebar-profile-email')
     expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
     expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
-    await visible('#sidebar-profile-name')
-    await fill('#sidebar-profile-name', 'Avery Taylor')
-    await clickText('Save name')
-    await waitFor('document.querySelector(".sidebar-profile-name").textContent === "Avery Taylor"')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile input, .sidebar-profile form")')).toBeNull()
     await visible('.metrics')
     expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), item => item.textContent)'))
       .toEqual(['1', '0', '0'])
@@ -729,7 +755,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(await evaluate('document.querySelector(".execution-page").innerText')).not.toMatch(/consent|policy version/i)
     expect(captureCount()).toBe(0)
     expect(await evaluate('Array.from(document.querySelectorAll(".execution-step-list li span"), item => item.textContent.trim())'))
-      .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Chair Pose · 1 sec'])
+      .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Cervical Flexion · 1 sec', 'Chair Pose · 1 sec'])
 
     await evaluate(`(() => {
       window.testTracks = [];
@@ -795,7 +821,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Timed hold complete')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture Left View"')
     await text('Configured guidance for the left view.')
-    expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Chair Pose · 1 sec')
+    expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Cervical Flexion · 1 sec')
     expect(await evaluate('window.testTracks.length')).toBe(1)
     await waitFor('document.querySelector(".execution-media img")?.naturalWidth > 0')
     await clickText('Video')
@@ -812,6 +838,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     })()`)
     await waitFor('document.querySelector(".execution-live-readout .execution-measurements")?.innerText.includes("° (unverified)")')
     await clickText('Start 3-second countdown')
+    await waitFor('document.querySelector("#current-assessment-heading").textContent === "Cervical Flexion"')
+    await text('Cervical ROM: Unavailable')
+    expect(await evaluate('document.querySelector(".execution-live-readout .execution-measurements")')).toBeNull()
+    expect(await evaluate('window.testTracks.length')).toBe(1)
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    await clickText('Start 3-second countdown')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Chair Pose"')
     await text('No approved image or video has been added.')
     await text('Assessment review follows this pose.')
@@ -819,7 +851,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Assessment skipped')
     await visible('.execution-review-list')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
-      .toBe('2 timed holds · 1 skipped · 0 incomplete')
+      .toBe('3 timed holds · 1 skipped · 0 incomplete')
     expect(await evaluate('document.querySelectorAll(".execution-review-step")[1].querySelector(".execution-measurements").textContent'))
       .toMatch(/Trunk inclination · [\d.]+° \(unverified\)/)
     await evaluate(`(() => {
@@ -842,6 +874,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(postureResults[0].preview_angles).toEqual({})
     expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
     expect(postureResults[2].preview_angles).toEqual({})
+    expect(postureResults[3].preview_angles).toEqual({})
     expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({
       elapsed_seconds: 2, detected_samples: expect.any(Number), attempts: 1,
     })
@@ -857,7 +890,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('End Session')
     await visible('.execution-review-list')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
-      .toBe('0 timed holds · 0 skipped · 3 incomplete')
+      .toBe('0 timed holds · 0 skipped · 4 incomplete')
     await clickText('Approve and finalize')
     await visible(`a[href="/patients/${patientId}/assessment"]`)
     expect(captureCount()).toBe(0)
@@ -868,6 +901,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect((saved[1].results as { result_valid: boolean }[]).every(result => !result.result_valid)).toBe(true)
     await visible('.patient-assessment-list li')
     expect(await evaluate('document.querySelector(".patient-assessment-list li").innerText')).toContain('Completed')
+    await evaluate('document.querySelector(".patient-assessment-list li a").click()')
+    await visible('.assessment-details')
+    await text('Reviewed note')
+    await text('No earlier assessment')
+    await clickText('View Patient Profile →')
+    await visible('.patient-assessment-list li')
     expect(await evaluate('window.testTracks.at(-1).readyState')).toBe('ended')
     await clickText('Patients')
     await visible(`a[href="/patients/${patientId}"]`)
@@ -880,18 +919,82 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await waitFor(`document.querySelectorAll(".reports-page tbody tr").length === ${savedCount}`)
     expect(await evaluate('document.querySelectorAll(".report-status").length')).toBe(savedCount)
     expect(await evaluate('document.body.innerText.includes("EXAMPLE-")')).toBe(false)
+    await fill('#history-query', 'missing patient')
+    await text('No matching assessments')
+    await fill('#history-query', patientId)
+    await waitFor(`document.querySelectorAll(".reports-page tbody tr").length === ${savedCount}`)
+    await fill('#history-to', '2000-01-01')
+    await text('No matching assessments')
+    await clickText('Clear filters')
+    await waitFor(`document.querySelectorAll(".reports-page tbody tr").length === ${savedCount}`)
+    await text('Preview Report')
     await evaluate('document.querySelector(".reports-page tbody a").click()')
     await visible('.report-document')
     await text('Synthetic Patient')
     await text('Assessment results')
+    await evaluate('window.print = () => { window.reportPrintRequested = true; }')
+    await clickText('Print Report')
+    await waitFor('window.reportPrintRequested === true')
+    await send('Emulation.setEmulatedMedia', { media: 'print' })
+    expect(await evaluate('getComputedStyle(document.querySelector(".sidebar")).display')).toBe('none')
+    expect(await evaluate('getComputedStyle(document.querySelector(".report-tools")).display')).toBe('none')
+    const printed = await send('Page.printToPDF', { preferCSSPageSize: true })
+    const printablePdf = Buffer.from(printed.data, 'base64')
+    expect(printablePdf.subarray(0, 5).toString()).toBe('%PDF-')
+    setReportPdf(printablePdf)
+    await send('Emulation.setEmulatedMedia', { media: '' })
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: profile })
+    const downloadedPath = join(profile, 'assessment-' + saved[1].id + '.pdf')
+    await clickText('Download PDF')
+    for (let attempt = 0; attempt < 100 && !existsSync(downloadedPath); attempt++) await delay(30)
+    expect(readFileSync(downloadedPath)).toEqual(printablePdf)
     await clickText('History')
     await visible('.history-page')
-    expect(await evaluate('document.querySelectorAll(".history-page tbody tr").length')).toBe(savedCount)
+    function historyRows(count: number) {
+      return waitFor(`document.querySelectorAll(".history-page tbody tr").length === ${count}`)
+    }
+    await historyRows(savedCount)
+    await fill('#history-query', 'missing patient')
+    await text('No matching assessments')
+    await fill('#history-query', 'SYnTHetic')
+    await historyRows(savedCount)
+    await fill('#history-query', patientId)
+    await historyRows(savedCount)
+    await fill('#history-kind', 'standing')
+    await text('No matching assessments')
+    await fill('#history-kind', 'full')
+    await fill('#history-from', '2099-01-01')
+    await text('No matching assessments')
+    await fill('#history-to', '2000-01-01')
+    await text('From date must be on or before To date.')
+    await clickText('Clear filters')
+    await historyRows(savedCount)
+    await fill('#history-status', 'completed')
+    await historyRows(1)
+    expect(await evaluate('document.querySelector(".history-status").textContent')).toBe('Completed')
+    await fill('#history-status', 'pending-review')
+    await text('No matching assessments')
+    await fill('#history-status', 'incomplete')
+    await historyRows(1)
+    expect(await evaluate('document.querySelector(".history-status").textContent')).toBe('Incomplete')
     await evaluate('document.querySelector(".history-page tbody a").click()')
     await visible('.assessment-details')
     await text('Assessment Details')
+    await text('Previous vs Current Assessment')
+    await visible('.assessment-comparison-table tbody tr')
+    expect(await evaluate('Array.from(document.querySelectorAll(".assessment-comparison-table tbody td"), cell => cell.textContent)'))
+      .toEqual([expect.stringContaining(postureResults[1].preview_angles.trunk.toFixed(1).replace(/\.0$/, '') + '°'),
+        'Unavailable', 'Unavailable'])
     await evaluate('document.querySelector("button.sidebar-profile-action").click()')
     await visible('.login .sign-in')
+    expect(await evaluate('Array.from(document.querySelectorAll(".login label, .login button"), item => item.textContent)'))
+      .toEqual(['Email', 'Password', 'Sign In'])
+    await fill('#email', 'doctor@example.test')
+    await fill('#password', clinicianPassword)
+    await clickText('Sign In')
+    await visible('.sidebar-profile-email')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
     expect(failures).toEqual([])
   } finally {
     server.close()

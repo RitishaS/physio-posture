@@ -10,7 +10,7 @@ import CameraPreview from './CameraPreview'
 import ReferenceMedia from './ReferenceMedia'
 import type { CameraState } from './cameraCapture'
 import type { PosePreviewStatus } from './livePosePreview'
-import { elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, unavailableReasons } from './executionState'
 import type {
   AssessmentExecution as AssessmentExecutionRecord, AssessmentStepResult, ExecutionStatus, PreviewAngles, PreviousPoseResult,
 } from './executionState'
@@ -79,6 +79,7 @@ export default function AssessmentExecution({
   const assessmentId = currentStep?.assessment_id
   const pose = assessmentId ? assessments.get(assessmentId) : undefined
   const view = assessmentId ? executionView(assessmentId) : undefined
+  const cervical = isCervical(assessmentId ?? '')
   liveView.current = view
   const previousResult = previous?.id === assessmentId ? previous?.value : undefined
   const progress = executionProgress(results)
@@ -217,7 +218,7 @@ export default function AssessmentExecution({
       quality_status: 'unverified',
       result_valid: false,
       unavailable_reason: hasMissingDetection ? 'no-person-detected' : 'protocol-unapproved',
-      preview_angles: lastAngles.current,
+      preview_angles: executionView(currentStep.assessment_id) ? lastAngles.current : {},
     }
     const final = next.every(result => result.status !== 'pending')
     try {
@@ -559,7 +560,7 @@ export default function AssessmentExecution({
           </div>
           <progress className="execution-session-progress" aria-label="Session progress"
             value={progress.completed + progress.skipped} max={steps.length} />
-          {!accessLost && !ending ? <CameraPreview mode={view ? 'standing' : 'general'} view={view ?? 'front'}
+          {!accessLost && !ending ? <CameraPreview mode={cervical ? 'landmarks' : view ? 'standing' : 'general'} view={view ?? 'front'}
             preferences={previewPreferences} enabled lockModel={phase !== 'positioning'}
             authorizeStart={authorizeCamera} onCameraState={handleCameraState} onPoseStatus={handlePoseStatus}
             onFrame={handleFrame} staticAngleLabels viewLabel={view ? undefined : 'Live posture preview'}
@@ -731,6 +732,7 @@ function PreviewMeasurements({ assessmentId, angles = {}, live = false }: {
   assessmentId: string; angles?: PreviewAngles; live?: boolean
 }) {
   const view = executionView(assessmentId)
+  if (isCervical(assessmentId)) return <span>Cervical ROM: {cervicalAvailability}</span>
   if (!view) return <span>Unavailable for this pose</span>
   return <ul className="execution-measurements"
     aria-label={live ? 'Unverified live image-plane angles' : 'Unverified image-plane angles from the final hold frame'}>

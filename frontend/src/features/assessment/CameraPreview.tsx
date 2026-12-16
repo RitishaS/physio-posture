@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { defaultPoseModel, poseModels, type PoseModel } from '../../../../shared/pose/poseModels'
 import { views, type View } from './assessmentConfig'
 import { createCameraCapture } from './cameraCapture'
@@ -56,7 +56,7 @@ export default function CameraPreview({
     }
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     options.current = { mode, view, preferences }
     preview.current?.configure(options.current)
   }, [mode, view, preferences])

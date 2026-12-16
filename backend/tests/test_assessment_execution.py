@@ -1,11 +1,13 @@
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
+from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
 from app.clinical_auth import ActiveClinician, current_clinician
@@ -14,6 +16,7 @@ from app.main import create_app
 from app.models.assessment import StandingAssessment, StandingProtocol, StandingRevisionRecord
 from app.models.clinical import Clinician, ClinicianSession, Patient, PatientSelfAssessment
 from app.schemas.assessment_executions import AssessmentExecutionUpdate, AssessmentStepResult
+from app.schemas.self_assessments import CATALOG
 
 ROOT = "/api/clinician/assessment-executions"
 PLAN = [
@@ -74,6 +77,67 @@ def test_result_sequence_validation_accepts_later_configured_step_numbers():
     check_results(record, payload)
 
 
+CERVICAL = [
+    "sitting-cervical-" + suffix for suffix in (
+        "flexion", "extension", "rotation-right", "rotation-left", "lateral-flexion-right", "lateral-flexion-left",
+    )
+]
+
+
+def test_sitting_catalog_and_unsupported_angles():
+    groups = CATALOG["groups"]
+    ids = [item["id"] for group in groups for item in group["assessments"]]
+    assert len(ids) == len(set(ids))
+    sitting, = [group for group in groups if group["name"] == "Sitting Posture"]
+    assert [item["id"] for item in sitting["assessments"]] == CERVICAL
+    for key in CERVICAL:
+        completed = result(dict(PLAN[0], assessment_id=key), status="completed", elapsed_seconds=12,
+                           detected_samples=1, unavailable_reason="protocol-unapproved")
+        AssessmentStepResult.model_validate(completed)
+        for angle in ("shoulder", "hip", "trunk"):
+            with pytest.raises(ValidationError, match="supported geometry"):
+                AssessmentStepResult.model_validate(dict(completed, preview_angles={angle: 1}))
+
+
+def test_sitting_execution_history_and_report(execution_client):
+    client, _, patient_id, capture_id = execution_client
+    patient = f"/api/clinician/patients/{patient_id}"
+    config = patient + "/self-assessment/static-posture"
+    steps = PLAN + [dict(PLAN[0], assessment_id=key, sequence=i, duration_seconds=i,
+                         flexibility_type="cervical-flexibility") for i, key in enumerate(CERVICAL, 3)]
+    saved = client.put(config, json={"revision": 3, "steps": steps})
+    assert saved.status_code == 200, saved.text
+    assert client.get(config).json()["steps"] == steps
+    execution_id = str(uuid4())
+    started = client.post(ROOT, json={"execution_id": execution_id, "patient_id": str(patient_id),
+                                     "capture_id": str(capture_id)})
+    assert started.status_code == 201, started.text
+    assert started.json()["steps"] == steps
+    results = [result(step, status="completed", elapsed_seconds=step["duration_seconds"], detected_samples=2,
+                      landmark_count=33, unavailable_reason="protocol-unapproved") for step in steps]
+    results[1]["preview_angles"] = {"trunk": 8.25}
+    final = client.put(f"{ROOT}/{execution_id}", json={
+        "revision": 0, "status": "completed", "results": results, "finalized": True,
+    })
+    assert final.status_code == 200, final.text
+    assert client.get(f"{ROOT}/{execution_id}").json()["results"] == results
+    history = client.get(patient, params={"include_assessments": True}).json()["assessments"]
+    assert history[0]["id"] == execution_id
+    path = f"/api/clinician/assessment-reports/{execution_id}"
+    sections = client.get(path, params={"kind": "full"}).json()["sections"]
+    groups = next(section["groups"] for section in sections if section["title"] == "Assessment results")
+    assert len(groups) == len(steps)
+    for group in groups[2:]:
+        assert "Cervical" in group["title"]
+        fields = {field["label"]: field["value"] for field in group["fields"]}
+        assert fields["Cervical ROM"].startswith("Unavailable")
+        assert not any("image-plane" in label for label in fields)
+    pdf = client.get(path + "/pdf", params={"kind": "full", "revision": final.json()["revision"]})
+    assert pdf.status_code == 200
+    content = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+    assert content.count("Cervical ROM") >= 6
+
+
 @pytest.fixture
 def execution_client(postgres, monkeypatch):
     clinician_id, patient_id, capture_id = uuid4(), uuid4(), uuid4()
@@ -120,6 +184,12 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     })
     assert started.status_code == 201, started.text
     initial = started.json()
+    profile_path = f"/api/clinician/patients/{patient_id}"
+    assert client.get(profile_path, params={"include_assessments": True}).json()["assessments"] == []
+    in_progress = client.get(profile_path, params={"include_assessments": True, "include_incomplete": True})
+    assert [(item["id"], item["status"]) for item in in_progress.json()["assessments"]] == [
+        (str(execution_id), "in_progress"),
+    ]
     assert initial["config_revision"] == 3
     assert [step["assessment_id"] for step in initial["steps"]] == ["cobra", "posture-left"]
     assert all(not result["result_valid"] and result["quality_status"] == "unverified"
@@ -168,6 +238,30 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     }).status_code == 409
     assert client.delete(f"/api/clinician/standing/captures/{capture_id}").status_code == 204
     assert client.get(f"{ROOT}/{execution_id}").json() == finalized.json()
+
+    report_path = f"/api/clinician/assessment-reports/{execution_id}"
+    report = client.get(report_path, params={"kind": "full"})
+    assert report.status_code == 200, report.text
+    sections = {section["title"]: section for section in report.json()["sections"]}
+    assert {item["label"]: item["value"] for item in sections["Patient information"]["fields"]} == {
+        "Patient name": "Synthetic Patient", "Patient ID": str(patient_id),
+        "Age at assessment": f"{datetime.now(UTC).year - 2000} years", "Gender": "Not recorded",
+        "Height": "Not recorded", "Weight": "Not recorded",
+    }
+    assert "no posture images" in sections["Posture images"]["message"]
+    notes = sections["Clinical review"]["groups"][0]["fields"]
+    assert [item["value"] for item in notes] == ["Visibility was interrupted."]
+    assert client.get(report_path + "/pdf", params={"kind": "full", "revision": 1}).status_code == 409
+    pdf = client.get(report_path + "/pdf", params={"kind": "full", "revision": finalized.json()["revision"]})
+    assert pdf.status_code == 200, pdf.text if pdf.status_code != 200 else ""
+    assert pdf.headers["Content-Type"] == "application/pdf"
+    assert pdf.headers["Content-Disposition"] == f'attachment; filename="assessment-{execution_id}.pdf"'
+    assert pdf.headers["Cache-Control"] == "no-store"
+    content = "\n".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+    for expected in ("Synthetic Patient", str(patient_id), "8.25° (unverified)", "Visibility was interrupted.",
+                     "Final approval date and time", "Maximum detected landmarks", "31", "Unavailable"):
+        assert expected in content
+    assert client.get(report_path, params={"kind": "standing"}).status_code == 404
 
     standing_id = uuid4()
     with Session(postgres) as database, database.begin():

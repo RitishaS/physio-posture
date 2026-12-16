@@ -26,6 +26,17 @@
         { "id": "bow", "name": "Bow Pose" },
         { "id": "chair", "name": "Chair Pose" }
       ]
+    },
+    {
+      "name": "Sitting Posture",
+      "assessments": [
+        { "id": "sitting-cervical-flexion", "name": "Cervical Flexion" },
+        { "id": "sitting-cervical-extension", "name": "Cervical Extension" },
+        { "id": "sitting-cervical-rotation-right", "name": "Cervical Rotation Right" },
+        { "id": "sitting-cervical-rotation-left", "name": "Cervical Rotation Left" },
+        { "id": "sitting-cervical-lateral-flexion-right", "name": "Cervical Lateral Flexion Right" },
+        { "id": "sitting-cervical-lateral-flexion-left", "name": "Cervical Lateral Flexion Left" }
+      ]
     }
   ],
   "flexibilityTypes": [

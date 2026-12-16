@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
+import { formatRecordedTime, historyStatus, historyStatuses } from '../features/assessment/assessmentHistory'
 import { clinicalApi, ClinicalError, type PatientAssessment, type PatientProfile } from '../features/auth/clinicalApi'
 import { ageAt } from '../features/patients/patientData'
 
@@ -10,7 +11,7 @@ export default function ClinicalPatientProfile({ patientId, today }: { patientId
 
   useEffect(() => {
     const request = new AbortController()
-    void clinicalApi.patientProfile(patientId, request.signal).then(value => {
+    void clinicalApi.patientProfile(patientId, request.signal, true).then(value => {
       if (!request.signal.aborted) setPatient(value)
     }).catch(error => {
       if (!request.signal.aborted) setError(error instanceof ClinicalError ? error.status : 503)
@@ -78,13 +79,12 @@ export default function ClinicalPatientProfile({ patientId, today }: { patientId
 
 function AssessmentDetails({ assessment }: { assessment: PatientAssessment }) {
   const title = assessment.kind === 'full' ? 'Full Assessment' : 'Standing Posture Assessment'
-  const status = assessment.status === 'completed' ? 'Completed' : assessment.status === 'stopped' ? 'Stopped' : 'Recorded'
+  const status = historyStatuses[historyStatus(assessment)]
   const view = assessment.view === 'lateral' ? `lateral ${assessment.side}` : assessment.view
   return <p className="patient-assessment-summary">
     <strong>{title}{view ? ` (${view})` : ''}</strong>
-    <time dateTime={assessment.recorded_at}>{new Date(assessment.recorded_at).toLocaleString(undefined, {
-      dateStyle: 'medium', timeStyle: 'short',
-    })}</time>
+    <time dateTime={assessment.recorded_at}>{formatRecordedTime(assessment.recorded_at)}</time>
     <span>{status} · {assessment.finalized ? 'Review finalized' : 'Review pending'}</span>
+    <Link to={'/history/' + assessment.id}>View Details</Link>
   </p>
 }

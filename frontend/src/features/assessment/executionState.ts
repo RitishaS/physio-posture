@@ -46,6 +46,12 @@ const postureViews = new Map<string, View>([
   ['posture-left', 'left'], ['posture-right', 'right'],
 ])
 
+export function isCervical(id: string) {
+  return id.startsWith('sitting-cervical-')
+}
+
+export const cervicalAvailability = 'Unavailable until cervical ROM measurement is implemented.'
+
 export function executionView(assessmentId: string) {
   return postureViews.get(assessmentId)
 }

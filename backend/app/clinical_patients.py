@@ -8,12 +8,12 @@ from app.models.clinical import AssessmentExecution, Patient
 from app.schemas.clinical import PatientAssessment, PatientSearch
 
 
-def terminal_executions(clinician_id, patient_id):
-    return (
+def patient_executions(clinician_id, patient_id, *, include_incomplete: bool = False):
+    scope = (
         AssessmentExecution.clinician_id == clinician_id,
         AssessmentExecution.patient_id == patient_id,
-        AssessmentExecution.status.in_(("completed", "stopped")),
     )
+    return scope if include_incomplete else (*scope, AssessmentExecution.status.in_(("completed", "stopped")))
 
 
 def standing_revisions(clinician_id, patient_id):
@@ -23,6 +23,12 @@ def standing_revisions(clinician_id, patient_id):
         .join(StandingAssessment, StandingAssessment.id == StandingRevisionRecord.assessment_id)
         .where(StandingAssessment.clinician_id == clinician_id, StandingAssessment.patient_id == patient_id)
     )
+
+
+def latest_standing_revision(database: Session, assessment_id: UUID) -> StandingRevisionRecord | None:
+    return database.scalar(select(StandingRevisionRecord).where(
+        StandingRevisionRecord.assessment_id == assessment_id,
+    ).order_by(StandingRevisionRecord.number.desc()).limit(1))
 
 
 def patient_directory(database: Session, clinician_id: UUID, search: PatientSearch):
@@ -37,7 +43,7 @@ def patient_directory(database: Session, clinician_id: UUID, search: PatientSear
         directory = directory.where(Patient.gender == gender)
     if search.assessments is not None:
         has_execution = select(AssessmentExecution.id).where(
-            *terminal_executions(clinician_id, Patient.id),
+            *patient_executions(clinician_id, Patient.id),
         ).exists()
         has_standing = standing_revisions(clinician_id, Patient.id).exists()
         has_assessment = or_(has_execution, has_standing)
@@ -45,10 +51,11 @@ def patient_directory(database: Session, clinician_id: UUID, search: PatientSear
     return database.scalars(directory.order_by(Patient.full_name, Patient.id).offset(search.offset).limit(search.limit))
 
 
-def patient_assessments(database: Session, clinician_id: UUID, patient_id: UUID) -> list[PatientAssessment]:
+def patient_assessments(database: Session, clinician_id: UUID, patient_id: UUID, *,
+                        include_incomplete: bool = False) -> list[PatientAssessment]:
     executions = database.execute(select(
         AssessmentExecution.id, AssessmentExecution.created_at, AssessmentExecution.status, AssessmentExecution.reviewed_by,
-    ).where(*terminal_executions(clinician_id, patient_id)))
+    ).where(*patient_executions(clinician_id, patient_id, include_incomplete=include_incomplete)))
     history = [PatientAssessment(
         id=execution.id, kind="full", recorded_at=execution.created_at, status=execution.status,
         finalized=execution.reviewed_by is not None,

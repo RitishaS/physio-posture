@@ -12,7 +12,7 @@ const models = createPoseLandmarkerSession()
 const poseViews = { front: 'front', back: 'rear', left: 'left_side', right: 'right_side' } satisfies Record<View, VisualizationView>
 
 export type PosePreviewOptions = {
-  mode: 'standing' | 'sitting' | 'general'; view: View; preferences: AssessmentState['preferences']
+  mode: 'standing' | 'sitting' | 'general' | 'landmarks'; view: View; preferences: AssessmentState['preferences']
 }
 
 export type PosePreviewStatus = { message: string; diagnostics?: PoseDiagnostics }
@@ -28,20 +28,27 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   const detection = createPoseDetection()
   const lease = models.acquire(model)
   let disposed = false
+  let currentMode = initialOptions.mode
+  let showPose = true
   let currentView = initialOptions.view
   let currentPose: DetectedPose | undefined
 
   function configure({ mode, view, preferences }: PosePreviewOptions) {
-    if (view !== currentView) {
+    if (view !== currentView || mode !== currentMode) {
+      renderer.render()
+      currentMode = mode
       currentView = view
       currentPose = undefined
     }
-    renderer.setVisualization(mode, poseViews[view])
+    const landmarksOnly = mode === 'landmarks'
+    showPose = !landmarksOnly || preferences.landmarks
+    if (!showPose) renderer.render()
+    renderer.setVisualization(landmarksOnly ? 'general' : mode, poseViews[view])
     renderer.setMirrored(preferences.mirror)
     renderer.setStaticSkeletonVisible(preferences.skeleton)
     renderer.setAllLandmarksVisible(preferences.landmarks)
-    renderer.setReferenceLinesVisible(preferences.reference)
-    renderer.setDeviationLinesVisible(preferences.deviation)
+    renderer.setReferenceLinesVisible(!landmarksOnly && preferences.reference)
+    renderer.setDeviationLinesVisible(!landmarksOnly && preferences.deviation)
   }
 
   configure(initialOptions)
@@ -53,7 +60,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
       isCameraActive: () => video.srcObject === stream && tracks.some(track => track.readyState === 'live'),
       onPose: pose => {
         currentPose = pose
-        renderer.render(pose?.landmarks)
+        renderer.render(showPose ? pose?.landmarks : undefined)
       },
       onInferenceStart: onFrame && (() => pose => onFrame(pose, video.videoWidth, video.videoHeight)),
       onDiagnostics: diagnostics => {
@@ -72,7 +79,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   return {
     configure,
     readStandingTrace() {
-      if (currentPose) return traceStandingPose(currentPose.landmarks, currentView, video.videoWidth, video.videoHeight)
+      if (currentMode === 'standing' && currentPose) return traceStandingPose(currentPose.landmarks, currentView, video.videoWidth, video.videoHeight)
     },
     dispose() {
       disposed = true
