@@ -1,12 +1,15 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createDemoData, type DashboardData } from '../dashboard/dashboardData'
 import { newPatient, nextNumber, type PatientFields } from '../patients/patientData'
+import type { SelfAssessmentConfig } from '../self-assessment/selfAssessment'
 
 interface DemoStore {
   data: DashboardData
   today: Date
   addPatient: (fields: PatientFields) => string
   updatePatient: (id: string, fields: PatientFields) => void
+  selfAssessments: Record<string, SelfAssessmentConfig>
+  updateSelfAssessment: (id: string, config: SelfAssessmentConfig) => void
 }
 
 const DemoContext = createContext<DemoStore | null>(null)
@@ -20,6 +23,7 @@ export function useDemoData() {
 export default function DemoDataProvider({ children, initial }: { children: ReactNode; initial?: DashboardData }) {
   const [today, setToday] = useState(() => new Date())
   const [data, setData] = useState(() => initial ?? createDemoData(today))
+  const [selfAssessments, setSelfAssessments] = useState<Record<string, SelfAssessmentConfig>>({})
   const sequence = useRef(nextNumber(data.patients))
 
   useEffect(() => {
@@ -39,10 +43,16 @@ export default function DemoDataProvider({ children, initial }: { children: Reac
     setData(previous => ({
       ...previous,
       patients: previous.patients.map(patient => patient.id === id
-        ? { ...patient, ...fields, id, cameraConsent: patient.cameraConsent, imageConsent: patient.imageConsent }
+        ? { ...patient, ...fields, id }
         : patient),
     }))
   }
 
-  return <DemoContext.Provider value={{ data, today, addPatient, updatePatient }}>{children}</DemoContext.Provider>
+  function updateSelfAssessment(id: string, config: SelfAssessmentConfig) {
+    setSelfAssessments(previous => ({ ...previous, [id]: config }))
+  }
+
+  return <DemoContext.Provider value={{ data, today, addPatient, updatePatient, selfAssessments, updateSelfAssessment }}>
+    {children}
+  </DemoContext.Provider>
 }

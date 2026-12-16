@@ -11,52 +11,55 @@ function page(path: string) {
 }
 
 describe('Physio AI navigation', () => {
-  it('keeps both illustrated posture links on the assessment selector', () => {
-    const html = page('/assessments')
-    expect(html).toContain('<h1>Posture Assessment</h1>')
-    for (const mode of ['standing', 'sitting']) {
-      expect(html.split('href="/assessments/' + mode + '"')).toHaveLength(2)
-    }
-    expect(html.match(/Open assessment/g)).toHaveLength(2)
+  it.each(['/assessments', '/assessments/standing', '/assessments/sitting', '/clinician/standing', '/clinician/sitting'])(
+    'removes the standalone assessment entry at %s', path => {
+      const html = page(path)
+      expect(html).toContain('<h1>Page not found</h1>')
+      expect(html).not.toMatch(/Start Camera|<video/)
+    },
+  )
+
+  it('keeps the clinical assessment URL tied to the requested patient', () => {
+    const id = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
+    expect(page('/patients/' + id + '/assessment')).toContain('Loading patient assessment schedule')
   })
 
-  it.each(['Standing', 'Sitting'])('shows the %s assessment with a route back', mode => {
-    const path = '/assessments/' + mode.toLowerCase()
-    const html = page(path)
-    expect(html).toContain('<h1>' + mode + ' Posture Assessment</h1>')
-    expect(html).toContain('Select a demo patient')
-    expect(html).toContain('Camera off')
-    expect(html).toContain('Provisional')
-    expect(html).toContain('0 selected')
-    expect(html).not.toContain('not available yet')
-    for (const label of ['Start Camera', 'Stop Camera', 'Capture Snapshot', 'Review Assessment']) {
-      expect(html).toMatch(new RegExp('<button [^>]*disabled=""[^>]*>' + label))
-    }
-    expect(html).toContain('Back to assessments')
-    expect(html).toContain('class="back" href="/assessments"')
-    expect(html.match(/<a [^>]*aria-current="page"[^>]*>/g)).toHaveLength(1)
-    expect(html.match(/<a [^>]*aria-current="page"[^>]*>/)?.[0]).toContain('href="/assessments"')
+  it('opens the dashboard directly without a login form or link', () => {
+    const html = page('/')
+    expect(html).toContain('Physio <strong>AI</strong>')
+    expect(html).toContain('Welcome back')
+    expect(html).not.toMatch(/type="password"|href="\/login"/)
   })
 
-  it('keeps login outside the assessment shell while sharing the brand', () => {
+  it('opens the clinician sign-in form at /login', () => {
     const html = page('/login')
-    expect(html).toContain('<h1 id="welcome">Welcome back</h1>')
-    expect(html).not.toMatch(/<nav|sidebar|href="\/assessments/)
-    for (const markup of [html, page('/')]) {
-      expect(markup).toContain('Physio <strong>AI</strong>')
-    }
+    expect(html).toContain('Sign in to your physiotherapy workspace.')
+    expect(html).toContain('Use your provisioned clinician account.')
+    expect(html).toContain('type="password"')
   })
 
-  it.each(['/', '/assessments'])('marks only the current navigation link on %s', path => {
-    const html = page(path)
+  it('lists Dashboard, Patients, History and Reports in the sidebar', () => {
+    const html = page('/')
+    const navigation = html.match(/<nav[^>]*>(.*?)<\/nav>/s)?.[1] ?? ''
+    expect(Array.from(navigation.matchAll(/href="([^"]+)"/g), match => match[1]))
+      .toEqual(['/', '/patients', '/history', '/reports'])
     const current = html.match(/<a [^>]*aria-current="page"[^>]*>/g)
     expect(current).toHaveLength(1)
-    expect(current?.[0]).toContain('href="' + path + '"')
+    expect(current?.[0]).toContain('href="/"')
     expect(html).toContain('aria-controls="main-links" aria-expanded="false"')
     expect(html).not.toContain('class="nav-unavailable"')
-    expect(html).toContain('href="/patients"')
-    expect(html).toContain('href="/history"')
-    expect(html).toContain('href="/reports"')
+  })
+
+  it('opens Full Assessment directly from a patient profile and links back to that patient', () => {
+    const patientPath = '/patients/DEMO-001'
+    expect(page(patientPath)).toMatch(/href="\/patients\/DEMO-001\/assessment"[^>]*>Start Assessment/)
+    const assessment = page(patientPath + '/assessment')
+    expect(assessment).toContain('<h1>Pose Execution Session</h1>')
+    expect(assessment).toContain('Asha Mehta')
+    expect(assessment).toContain('class="back" href="' + patientPath + '"')
+    expect(assessment).not.toContain('aria-label="Main"')
+    expect(assessment).toContain('href="#main"')
+    expect(assessment).toContain('Clinical validation pending')
   })
 
   it('marks History and offers twelve detail links', () => {
@@ -149,7 +152,8 @@ describe('Physio AI navigation', () => {
     const active = html.match(/<a [^>]*aria-current="page"[^>]*>/g)
     expect(active).toHaveLength(1)
     expect(active?.[0]).toContain('href="/patients"')
-    expect(html).toContain('Do not enter real patient information')
+    if (path.includes('DEMO-')) expect(html).toContain('Do not enter real patient information')
+    else expect(html).not.toContain('Do not enter real patient information')
     expect(html).toContain('Clinical validation pending')
   })
 
@@ -161,7 +165,7 @@ describe('Physio AI navigation', () => {
     expect(html).not.toContain('aria-current="page"')
   })
 
-  it.each(['/', '/assessments', '/assessments/standing', '/assessments/sitting', '/missing'])(
+  it.each(['/', '/patients', '/missing'])(
     'keeps navigation, skip target and clinical notice on %s', path => {
       const html = page(path)
       expect(html).toContain('aria-label="Main"')
@@ -169,11 +173,7 @@ describe('Physio AI navigation', () => {
       expect(html).toContain('<main id="main"')
       expect(html).toContain('Clinical validation pending')
       expect(html).not.toMatch(/register|sign up/i)
-      if (path === '/assessments/standing' || path === '/assessments/sitting') {
-        expect(html).toMatch(/<video [^>]*hidden=""/)
-      } else {
-        expect(html).not.toContain('<video')
-      }
+      expect(html).not.toContain('<video')
     },
   )
 })

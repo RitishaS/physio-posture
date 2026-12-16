@@ -1,41 +1,245 @@
 /// <reference types="node" />
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { build } from 'vite'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import type { PatientRecord, PatientSearch } from '../features/auth/clinicalApi'
 
 const browser = [process.env.CHROME_PATH, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome']
   .find(path => path && existsSync(path))
 const poseAssets = new Map([
   ['mediapipe/pose_landmarker_full.task', 'application/octet-stream'],
+  ['mediapipe/pose_landmarker_lite.task', 'application/octet-stream'],
   ['mediapipe/wasm/vision_wasm_internal.js', 'text/javascript'],
   ['mediapipe/wasm/vision_wasm_internal.wasm', 'application/wasm'],
   ['mediapipe/wasm/vision_wasm_module_internal.js', 'text/javascript'],
   ['mediapipe/wasm/vision_wasm_module_internal.wasm', 'application/wasm'],
 ])
-const pocPublic = new URL('../../../poc/public/', import.meta.url)
-const hasFullModel = existsSync(new URL('mediapipe/pose_landmarker_full.task', pocPublic))
+const posePublic = new URL('../../../shared/public/', import.meta.url)
+const modelAsset = (variant: 'full' | 'lite') => `mediapipe/pose_landmarker_${variant}.task`
+const hasFullModel = existsSync(new URL(modelAsset('full'), posePublic))
+const hasLiteModel = existsSync(new URL(modelAsset('lite'), posePublic))
 const normalPoseDiagnostics = /^(Graph (successfully started running|finished closing successfully)\.|I\d{4} .* gl_context\.cc:\d+\] GL version: .+|W\d{4} .* gl_context\.cc:\d+\] OpenGL error checking is disabled|I\d{4} .* gl_context_webgl\.cc:\d+\] Successfully destroyed WebGL context with handle \d+|INFO: Created TensorFlow Lite XNNPACK delegate for CPU\.)$/
 
 // Serve an in-memory production build on a fresh origin so browser storage starts empty.
-async function serveDemo() {
-  const output = await build({ logLevel: 'silent', build: { write: false } })
+async function serveDemo({ authenticated = true } = {}) {
+  const output = await build({
+    logLevel: 'silent', build: { write: false },
+    plugins: [{
+      name: 'assessment-pose-test-fixture',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (source === '@mediapipe/tasks-vision' && importer?.endsWith('/shared/pose/poseLandmarker.ts')) {
+          return '\0assessment-pose-test-fixture'
+        }
+      },
+      load(id) {
+        if (id.endsWith('/backend/app/schemas/static_posture_catalog.json')) {
+          const catalog = JSON.parse(readFileSync(id, 'utf8'))
+          const pose = catalog.groups[0].assessments.find((entry: { id: string }) => entry.id === 'posture-left')
+          pose.instructions = 'Configured guidance for the left view.'
+          pose.approvedReference = { image: '/fixture-media/reference.gif', video: '/fixture-media/unreadable.webm' }
+          return JSON.stringify(catalog)
+        }
+        if (id !== '\0assessment-pose-test-fixture') return
+        return `
+          import { FilesetResolver, PoseLandmarker as MediaPipe } from '@mediapipe/tasks-vision';
+          export { FilesetResolver };
+          export const PoseLandmarker = {
+            async createFromOptions(...options) {
+              const model = await MediaPipe.createFromOptions(...options);
+              return {
+                detectForVideo(...frame) {
+                  if ('standingFixture' in window) {
+                    return window.standingFixture
+                      ? { landmarks: [window.standingFixture], worldLandmarks: [] }
+                      : { landmarks: [], worldLandmarks: [] };
+                  }
+                  return model.detectForVideo(...frame);
+                },
+                close() { model.close(); },
+              };
+            },
+          };
+        `
+      },
+    }],
+  })
   if (!('output' in output)) throw new Error('Expected a single build')
-  const server = createServer((request, response) => {
+  if (!output.output.some(item => item.type === 'chunk' && item.code.includes('window.standingFixture'))) {
+    throw new Error('The browser build is missing the Standing landmark fixture')
+  }
+  let signedIn = authenticated
+  const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
+  const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
+    id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
+  }]])
+  const executionSteps = [
+    { assessment_id: 'cobra', sequence: 1, duration_seconds: 2, flexibility_type: 'back-strength' },
+    { assessment_id: 'posture-left', sequence: 2, duration_seconds: 1, flexibility_type: null },
+    { assessment_id: 'chair', sequence: 3, duration_seconds: 1, flexibility_type: null },
+  ]
+  const captures = new Map<string, { id: string; patient_id: string; image_permitted: boolean }>()
+  const executions = new Map<string, Record<string, unknown>>()
+  function json(response: import('node:http').ServerResponse, value: unknown, status = 200) {
+    response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    response.end(JSON.stringify(value))
+  }
+  async function body(request: import('node:http').IncomingMessage) {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    return JSON.parse(Buffer.concat(chunks).toString())
+  }
+  const modelRequests: string[] = []
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://localhost')
+    if (url.pathname.startsWith('/api/clinician/')) {
+      const path = url.pathname
+      if (path === '/api/clinician/session' && request.method === 'GET') {
+        if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
+        return json(response, { csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z' })
+      }
+      if (request.method !== 'GET' && request.headers['x-csrf-token'] !== 'fixture-csrf') {
+        return json(response, { detail: 'CSRF token required' }, 403)
+      }
+      if (path === '/api/clinician/logout' && request.method === 'POST') {
+        signedIn = false
+        response.writeHead(204).end()
+        return
+      }
+      if (path === '/api/clinician/patients' && request.method === 'GET') {
+        return json(response, [...patients.values()].map(({ id, full_name, date_of_birth, gender }) =>
+          ({ id, full_name, date_of_birth, gender })))
+      }
+      if (path === '/api/clinician/patients/search' && request.method === 'POST') {
+        const { query, gender, assessments, offset = 0, limit = 50 } = await body(request) as PatientSearch
+        const term = query.trim().toLowerCase()
+        const rows = [...patients.values()].filter(patient => {
+          const hasAssessment = [...executions.values()].some(record => record.patient_id === patient.id && record.status !== 'in_progress')
+          return (patient.id.includes(term) || patient.full_name.toLowerCase().includes(term)) &&
+            (!gender || (patient.gender ?? 'not_recorded') === gender) &&
+            (!assessments || hasAssessment === (assessments === 'with'))
+        }).sort((a, b) => a.full_name.localeCompare(b.full_name))
+        return json(response, rows.slice(offset, offset + limit).map(({ id, full_name, date_of_birth, gender }) =>
+          ({ id, full_name, date_of_birth, gender })))
+      }
+      if (path === '/api/clinician/patients' && request.method === 'POST') {
+        const patient = { ...await body(request), id: randomUUID() }
+        patients.set(patient.id, patient)
+        return json(response, patient, 201)
+      }
+      const patientMatch = path.match(/^\/api\/clinician\/patients\/([^/]+)$/)
+      if (patientMatch) {
+        const patient = patients.get(patientMatch[1])
+        if (!patient) return json(response, { detail: 'Patient not found' }, 404)
+        if (request.method === 'PUT') {
+          const updated = { ...patient, ...await body(request), id: patient.id }
+          patients.set(patient.id, updated)
+          return json(response, updated)
+        }
+        if (request.method === 'GET') {
+          const assessments = [...executions.values()].filter(record => record.patient_id === patient.id && record.status !== 'in_progress')
+            .reverse().map(record => ({ id: record.id, kind: 'full', recorded_at: record.created_at,
+              status: record.status, finalized: record.finalized, view: null, side: null }))
+          return json(response, { ...patient, assessments: url.searchParams.has('include_assessments') ? assessments : [] })
+        }
+      }
+      if (path === `/api/clinician/patients/${clinicalPatientId}/self-assessment/static-posture` &&
+        request.method === 'GET') {
+        return json(response, { revision: 3, steps: executionSteps })
+      }
+      if (path.startsWith('/api/clinician/standing/captures/')) {
+        const captureId = path.split('/').pop()!
+        if (request.method === 'PUT') {
+          const payload = await body(request)
+          if (payload.purpose !== 'full-assessment' || payload.patient_id !== clinicalPatientId) return json(response, {}, 403)
+          const value = { id: captureId, patient_id: clinicalPatientId, image_permitted: false }
+          captures.set(captureId, value)
+          return json(response, value)
+        }
+        if (request.method === 'GET' && captures.has(captureId)) return json(response, captures.get(captureId))
+        if (request.method === 'DELETE') {
+          captures.delete(captureId)
+          response.writeHead(204).end()
+          return
+        }
+      }
+      if (path === '/api/clinician/assessment-executions' && request.method === 'POST') {
+        const payload = await body(request)
+        const now = new Date().toISOString()
+        const execution = {
+          id: payload.execution_id,
+          patient_id: clinicalPatientId,
+          category: 'static-posture',
+          config_revision: 3,
+          steps: executionSteps,
+          results: executionSteps.map(step => ({
+            ...step, status: 'pending', elapsed_seconds: 0, detected_samples: 0, missing_samples: 0,
+            landmark_count: 0, quality_status: 'unverified', result_valid: false,
+            unavailable_reason: 'not-assessed', attempts: 0, observation: '', preview_angles: {},
+          })),
+          status: 'in_progress',
+          revision: 0,
+          created_at: now,
+          updated_at: now,
+          finalized: false,
+          reviewed_by: null,
+        }
+        executions.set(execution.id, execution)
+        return json(response, execution, 201)
+      }
+      if (path === '/api/clinician/assessment-executions/previous' && request.method === 'GET') {
+        const latest = [...executions.values()].reverse().find(execution => execution.finalized)
+        const result = (latest?.results as { assessment_id: string; status: string }[] | undefined)?.find(step =>
+          step.assessment_id === url.searchParams.get('assessment_id') && step.status === 'completed')
+        return json(response, result ? { recorded_at: latest?.updated_at, result } : null)
+      }
+      const executionId = path.split('/').pop()!
+      const execution = executions.get(executionId)
+      if (execution && request.method === 'GET') return json(response, execution)
+      if (execution && request.method === 'PUT') {
+        const payload = await body(request)
+        Object.assign(execution, {
+          status: payload.status,
+          results: payload.results,
+          revision: Number(execution.revision) + 1,
+          finalized: payload.finalized === true,
+          reviewed_by: payload.finalized ? 'fixture-clinician' : null,
+          updated_at: new Date().toISOString(),
+        })
+        return json(response, execution)
+      }
+      return json(response, { detail: 'Not found' }, 404)
+    }
     const path = request.url?.slice(1) ?? ''
     response.setHeader('Content-Security-Policy', "connect-src 'self'")
+    if (path === 'fixture-media/reference.gif') {
+      response.writeHead(200, { 'Content-Type': 'image/gif' })
+      return response.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'))
+    }
+    if (path === 'fixture-media/unreadable.webm') {
+      await delay(300)
+      response.writeHead(200, { 'Content-Type': 'video/webm' })
+      return response.end('Intentionally unreadable reference fixture')
+    }
     const type = poseAssets.get(path)
     if (type) {
-      const asset = new URL(path, pocPublic)
-      if (!existsSync(asset)) return response.writeHead(404).end()
+      if (path.endsWith('.task')) modelRequests.push(path)
+      const file = output.output.find(item => item.fileName === path)
+      const model = new URL(path, posePublic)
+      const contents = file?.type === 'asset' ? file.source :
+        path.endsWith('.task') && existsSync(model) ? readFileSync(model) : undefined
+      if (contents === undefined) return response.writeHead(404).end()
       response.setHeader('Content-Type', type)
-      return response.end(readFileSync(asset))
+      return response.end(contents)
     }
     const file = output.output.find(item => item.fileName === (path.startsWith('assets/') ? path : 'index.html'))
     if (!file) return response.writeHead(404).end()
@@ -47,14 +251,25 @@ async function serveDemo() {
   await once(server, 'listening')
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No test origin')
-  return { origin: 'http://127.0.0.1:' + address.port, server }
+  return {
+    origin: 'http://127.0.0.1:' + address.port, server, modelRequests,
+    captureCount: () => captures.size, executions: () => [...executions.values()],
+  }
 }
 
 // Only connect to the new headless test profile, never an existing user browser.
 async function connect(profile: string, origin: string, failures: string[], cameraTest: { enabled: boolean }) {
   const portFile = join(profile, 'DevToolsActivePort')
-  for (let i = 0; i < 200 && !existsSync(portFile); i++) await delay(50)
-  const port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
+  let port = 0
+  for (let i = 0; i < 200 && !port; i++) {
+    try {
+      port = Number(readFileSync(portFile, 'utf8').split('\n')[0])
+    } catch (error) {
+      if (!['ENOENT', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+    if (!port) await delay(50)
+  }
+  if (!port) throw new Error('Chrome did not publish its DevTools port')
   const response = await fetch('http://127.0.0.1:' + port + '/json/list')
   const pages: { type: string; webSocketDebuggerUrl: string }[] = await response.json()
   const socket = new WebSocket(pages.find(page => page.type === 'page')!.webSocketDebuggerUrl)
@@ -83,13 +298,22 @@ async function connect(profile: string, origin: string, failures: string[], came
       if (!url.startsWith('data:')) {
         const target = new URL(url)
         const expectedPose = cameraTest.enabled && poseAssets.has(target.pathname.slice(1))
-        if (target.origin !== origin || method !== 'GET' ||
-          (['Fetch', 'XHR', 'Ping'].includes(params.type) && !expectedPose)) failures.push('Unexpected request: ' + target.origin + target.pathname)
+        const expectedClinicalApi = (cameraTest.enabled && target.pathname.startsWith('/api/clinician/')) ||
+          (method === 'GET' && target.pathname === '/api/clinician/session')
+        if (target.origin !== origin || /\/consent(?:\/|$)/.test(target.pathname) ||
+          (!expectedClinicalApi && method !== 'GET') ||
+          (['Fetch', 'XHR', 'Ping'].includes(params.type) &&
+            !expectedPose && !expectedClinicalApi)) {
+          failures.push('Unexpected request: ' + target.origin + target.pathname)
+        }
       }
     }
     if (method === 'Network.responseReceived' && params.response.status >= 400 &&
-      !(cameraTest.enabled && !hasFullModel && params.response.status === 404 &&
-        params.response.url === origin + '/mediapipe/pose_landmarker_full.task')) failures.push('HTTP error')
+      !(params.response.status === 401 && params.response.url === origin + '/api/clinician/session') &&
+      !(cameraTest.enabled && params.response.status === 404 && (
+        (!hasFullModel && params.response.url === `${origin}/${modelAsset('full')}`) ||
+        (!hasLiteModel && params.response.url === `${origin}/${modelAsset('lite')}`)
+      ))) failures.push('HTTP error')
     if (method?.startsWith('DOMStorage.domStorageItem')) failures.push('Browser storage write')
   }
   async function send(method: string, params: object = {}) {
@@ -104,8 +328,9 @@ async function connect(profile: string, origin: string, failures: string[], came
   return { socket, send }
 }
 
+describe('clinical browser workflows', { concurrent: false }, () => {
 it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy in Chromium', async () => {
-  const { server, origin } = await serveDemo()
+  const { server, origin } = await serveDemo({ authenticated: false })
   const profile = mkdtempSync(join(tmpdir(), 'physio-demo-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -130,8 +355,14 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     }
     const element = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')'
     const click = (selector: string) => evaluate(element(selector) + '.click()')
+    // Open a bookmarked route without resetting the in-memory demo patients.
+    const visit = (path: string) => evaluate(`(() => {
+      const state = { idx: history.state.idx + 1, key: crypto.randomUUID(), usr: null };
+      history.pushState(state, '', ${JSON.stringify(path)});
+      window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    })()`)
     const visible = (selector: string) => waitFor(element(selector) + '?.getClientRects().length')
-    const text = (value: string) => waitFor('document.body.innerText.includes(' + JSON.stringify(value) + ')')
+    const text = (value: string) => waitFor('document.body?.innerText.includes(' + JSON.stringify(value) + ')')
     async function fill(selector: string, value: string) {
       await evaluate(`(input => {
         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)})
@@ -145,29 +376,36 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
       })
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code })
     }
-    async function layouts(assessment = false) {
+    async function layouts() {
       for (const [width, height] of [[320, 640], [360, 800], [390, 844], [768, 1024], [1024, 768], [1280, 720], [1440, 900]]) {
         await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
         expect(await evaluate('innerWidth')).toBe(width)
         expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth'),
           'horizontal overflow at ' + width).toBe(0)
-        if (assessment) {
-          const [w, h, gap] = await evaluate(`(() => {
-            const preview = document.querySelector('.camera-surface').getBoundingClientRect()
-            const measurements = document.querySelector('.measurement-selector').getBoundingClientRect()
-            return [preview.width, preview.height, measurements.top - preview.bottom]
-          })()`)
-          expect(w / h).toBeCloseTo(16 / 9, 2)
-          expect(gap).toBeGreaterThan(0)
-        }
       }
     }
     await send('Page.addScriptToEvaluateOnNewDocument', {
       source: `navigator.mediaDevices.getUserMedia = () => { console.error('Unexpected camera request'); throw Error() }`,
     })
-    await send('Page.navigate', { url: origin })
+    await send('Page.navigate', { url: origin + '/login' })
+    await visible('.login .sign-in')
+    expect(await evaluate('location.pathname')).toBe('/login')
+    await send('Page.navigate', { url: origin + '/' })
     await visible('.metrics')
+    expect(await evaluate('location.pathname')).toBe('/')
     expect(await evaluate("document.querySelector('.metrics dd').textContent")).toBe('8')
+    expect(await evaluate(element('a[href^="/assessments"], .posture-links') + ' === null')).toBe(true)
+    await layouts()
+    for (const path of ['/assessments', '/assessments/standing', '/assessments/sitting', '/clinician/standing', '/clinician/sitting']) {
+      await visit(path)
+      await text('Page not found')
+      expect(await evaluate('location.pathname')).toBe(path)
+      expect(await evaluate(element('video') + ' === null')).toBe(true)
+    }
+    await click('nav a[href="/patients"]')
+    await text('Sign in to view and manage patient records.')
+    await click('nav a[href="/"]')
+    await visible('.metrics')
     const recent = await evaluate("document.querySelector('.recent tbody').innerText")
     const recentPath = await evaluate("document.querySelector('.recent tbody a').pathname")
     await click('.recent tbody a')
@@ -250,6 +488,56 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await visible('.assessment-details')
     await click('.assessment-details a[href="/patients/DEMO-001"]')
     await visible('.profile')
+    const selfAssessmentLink = 'a[href$="/self-assessment"]'
+    const assessmentSelect = '.self-add select'
+    const saveList = '.self-editor button[type="submit"]'
+    const closeList = '.self-editor .self-footer a'
+    const stepNames = () => evaluate('Array.from(document.querySelectorAll(".self-editor tbody th"), row => row.textContent)')
+    await click(selfAssessmentLink)
+    await text('Self Assessment List')
+    await text('Static Posture Analysis')
+    await text('No assessments added.')
+    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(16)
+    for (const assessment of ['posture-left', 'cobra', 'chair']) {
+      await fill(assessmentSelect, assessment)
+      await click('.self-add button')
+    }
+    expect(await stepNames()).toEqual(['Posture Left View', 'Cobra Pose', 'Chair Pose'])
+    await click(saveList)
+    expect(await evaluate('document.querySelectorAll(".self-editor input:invalid").length')).toBe(3)
+    expect(await evaluate(element('[aria-label^="Flexibility type for"]') + '.options.length')).toBe(10)
+    await fill('[aria-label^="Duration in seconds for Cobra Pose"]', '35')
+    await fill('[aria-label^="Flexibility type for Cobra Pose"]', 'back-strength')
+    await fill('[aria-label^="Duration in seconds for Posture Left View"]', '20')
+    await fill('[aria-label^="Sequence for Cobra Pose"]', '1')
+    await click('[aria-label^="Delete Chair Pose"]')
+    expect(await stepNames()).toEqual(['Cobra Pose', 'Posture Left View'])
+    await layouts()
+    await click(saveList)
+    await text('Self-assessment saved.')
+    await click(closeList)
+    await visible('.profile')
+    await click(selfAssessmentLink)
+    await visible('.self-editor')
+    expect(await stepNames()).toEqual(['Cobra Pose', 'Posture Left View'])
+    expect(await evaluate(element('[aria-label^="Duration in seconds for Cobra Pose"]') + '.value')).toBe('35')
+    expect(await evaluate(element('[aria-label^="Flexibility type for Cobra Pose"]') + '.value')).toBe('back-strength')
+    await fill('[aria-label^="Duration in seconds for Cobra Pose"]', '50')
+    await click(closeList)
+    await visible(selfAssessmentLink)
+    await click(selfAssessmentLink)
+    await visible('.self-editor')
+    expect(await evaluate(element('[aria-label^="Duration in seconds for Cobra Pose"]') + '.value')).toBe('35')
+    await visit('/demo/patients')
+    await visible('a[href="/patients/DEMO-002"]')
+    await click('a[href="/patients/DEMO-002"]')
+    await visible(selfAssessmentLink)
+    await click(selfAssessmentLink)
+    await text('No assessments added.')
+    await visit('/demo/patients')
+    await visible('a[href="/patients/DEMO-001"]')
+    await click('a[href="/patients/DEMO-001"]')
+    await visible('.profile')
     await click('tbody a[href="/history/EXAMPLE-12"]')
     await visible('.assessment-details')
     expect(await evaluate('location.pathname')).toBe('/history/EXAMPLE-12')
@@ -259,170 +547,6 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await visible('.history-page')
     await click('nav a[href="/"]')
     await visible('.metrics')
-    const chooser = '.assessment-patient select'
-    const checked = (selector: string) => evaluate(
-      'Array.from(document.querySelectorAll(' + JSON.stringify(selector + ' input:checked') + '), x => x.name)')
-    const previewButton = '.assessment-actions button:first-child'
-    async function review(expectedDraft = false) {
-      await evaluate(element(previewButton) + '.focus()')
-      await key('Enter', 13)
-      await visible('#observation')
-      await waitFor('document.activeElement.id === "review-heading"')
-      expect(await evaluate('document.querySelector("#observation").value.length > 0')).toBe(expectedDraft)
-      expect(await evaluate('document.querySelector("#observation").maxLength')).toBe(2000)
-      expect(await evaluate('document.querySelector(".demo-review button:last-child").disabled')).toBe(true)
-      await text('Assessment date: Not recorded')
-    }
-    async function backFromReview() {
-      await click('.demo-review button:first-child')
-      await waitFor('document.activeElement === ' + element(previewButton))
-    }
-    async function draft() {
-      await review()
-      await fill('#observation', 'Temporary demo draft')
-      await backFromReview()
-    }
-    async function expectDefaults(patientId: string) {
-      await text('Demo patient ' + patientId)
-      await text('Front view')
-      expect(await checked('.visualization')).toEqual(['skeleton'])
-      expect(await checked('.measurement-options')).toEqual([])
-      expect(await evaluate('Array.from(document.querySelectorAll(".assessment-consent dd"), x => x.textContent)'))
-        .toEqual(['Not recorded', 'Not recorded'])
-    }
-    // Change only the route, retaining the same patient and React root to exercise the mode key.
-    async function switchMode(mode: 'Standing' | 'Sitting') {
-      await evaluate(`history.replaceState(history.state, '', '/assessments/${mode.toLowerCase()}');
-        window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }))`)
-      await text(mode + ' Posture Assessment')
-      await expectDefaults('DEMO-001')
-    }
-    async function dirtyWorkspace() {
-      await click('input[value=right]')
-      await click('input[name=trunk]')
-      await click('input[name=mirror]')
-      await click('input[name=skeleton]')
-      await text('Right Side view')
-      expect(await checked('.measurement-options')).toEqual(['trunk'])
-      expect(await checked('.visualization')).toEqual(['mirror'])
-    }
-    await click('a[href="/assessments/standing"]')
-    await visible(chooser)
-    expect(await evaluate(element(previewButton) + '.disabled')).toBe(true)
-    expect(await evaluate(element(chooser) + '.value')).toBe('')
-    await layouts(true)
-    await fill(chooser, 'DEMO-001')
-    await text('Demo patient DEMO-001')
-    expect(await evaluate(element(chooser) + '.selectedOptions[0].textContent')).toContain('Asha Mehta')
-    expect(await checked('.visualization')).toEqual(['skeleton'])
-    expect(await checked('.measurement-options')).toEqual([])
-    await evaluate(element(chooser) + '.focus()')
-    await key('Tab', 9)
-    await waitFor('document.activeElement.matches("input[value=front]")')
-    expect(await evaluate('getComputedStyle(document.activeElement.nextElementSibling).outlineStyle')).toBe('solid')
-    await key('ArrowRight', 39)
-    await text('Back view')
-    await click('input[name=hip]')
-    await click('input[name=shoulder]')
-    expect(await checked('.measurement-options')).toEqual(['shoulder', 'hip'])
-    await click('.measurement-selector button:first-child')
-    await text('3 selected')
-    await review()
-    await layouts()
-    expect(await evaluate('document.querySelectorAll(".review-summary tbody tr").length')).toBe(3)
-    expect(await evaluate('Array.from(document.querySelectorAll(".review-summary td"), x => x.textContent)'))
-      .toEqual(Array(6).fill('Unavailable'))
-    await key('Tab', 9)
-    expect(await evaluate('document.activeElement.id')).toBe('observation')
-    await fill('#observation', 'Temporary demo draft')
-    await backFromReview()
-    await click('input[name=mirror]')
-    await review(true)
-    await backFromReview()
-    await click('input[name=mirror]')
-    await click('input[value=front]')
-    await click('input[value=back]')
-    await draft()
-    await click('input[name=hip]')
-    await click('input[name=hip]')
-    await review()
-    await backFromReview()
-    expect(await evaluate('Array.from(document.querySelectorAll(".measurement-selector dd"), x => x.textContent)'))
-      .toEqual(['Unavailable', 'Unavailable', 'Unavailable'])
-    await layouts(true)
-    await click('input[value=left]')
-    await click('input[name=mirror]')
-    await click('input[name=reference]')
-    await click('input[name=deviation]')
-    await click('input[name=skeleton]')
-    await text('Left Side view')
-    expect(await checked('.measurement-options')).toEqual(['trunk'])
-    expect(await checked('.visualization')).toEqual(['reference', 'deviation', 'mirror'])
-    await click('input[value=front]')
-    expect(await checked('.measurement-options')).toEqual(['trunk'])
-    await click('.measurement-selector button:last-child')
-    expect(await checked('.measurement-options')).toEqual([])
-    await click('input[value=right]')
-    await click('input[name=trunk]')
-    await draft()
-    await fill(chooser, 'DEMO-002')
-    await text('Demo patient DEMO-002')
-    await review()
-    await text('No measurements selected')
-    await backFromReview()
-    await text('Front view')
-    expect(await checked('.visualization')).toEqual(['skeleton'])
-    expect(await checked('.measurement-options')).toEqual([])
-    expect(await evaluate('history.state.usr')).toBe('DEMO-002')
-    await click('.assessment-actions a')
-    await text('Rohan Das')
-    await click('nav a[href="/"]')
-    await visible('.metrics')
-    expect(await evaluate("Array.from(document.querySelectorAll('.metrics dd'), x => x.textContent).slice(0,2)")).toEqual(['8','12'])
-    await click('a[href="/assessments/sitting"]')
-    await visible(chooser)
-    expect(await evaluate(element(chooser) + '.value')).toBe('')
-    await fill(chooser, 'DEMO-001')
-    await expectDefaults('DEMO-001')
-    await click('input[name=hip]')
-    await review()
-    await layouts()
-    expect(await evaluate('document.querySelector(".review-summary tbody").rows.length')).toBe(1)
-    await text('Hip alignment')
-    await backFromReview()
-    await click('input[name=hip]')
-    const views = ['front', 'back', 'left', 'right']
-    const bilateral = (view: string) => view === 'front' || view === 'back'
-    const all = ['shoulder', 'hip', 'trunk']
-    for (const from of views) {
-      for (const to of views) {
-        await click('input[value=' + from + ']')
-        await click('.measurement-selector button:first-child')
-        expect(await checked('.measurement-options')).toEqual(bilateral(from) ? all : ['trunk'])
-        await click('input[value=' + to + ']')
-        const expected = bilateral(from) && bilateral(to) ? all : ['trunk']
-        expect(await checked('.measurement-options')).toEqual(expected)
-        expect(await evaluate('Array.from(document.querySelectorAll(".measurement-options input"), x => x.name)'))
-          .toEqual(bilateral(to) ? all : ['trunk'])
-        expect(await evaluate('Array.from(document.querySelectorAll(".measurement-selector dd"), x => x.textContent)'))
-          .toEqual(expected.map(() => 'Unavailable'))
-        await click('.measurement-selector button:last-child')
-        expect(await checked('.measurement-options')).toEqual([])
-      }
-    }
-    await click('input[value=front]')
-    await click('input[name=hip]')
-    await click('input[name=shoulder]')
-    expect(await checked('.measurement-options')).toEqual(['shoulder', 'hip'])
-    await layouts(true)
-    await dirtyWorkspace()
-    await fill(chooser, 'DEMO-002')
-    await expectDefaults('DEMO-002')
-    await click('.assessment-actions a')
-    await text('Rohan Das')
-    await click('nav a[href="/"]')
-    await visible('.metrics')
-    expect(await evaluate("Array.from(document.querySelectorAll('.metrics dd'), x => x.textContent).slice(0,2)")).toEqual(['8','12'])
     await click('nav a[href="/history"]')
     await visible('.history-page')
     expect(await records()).toEqual(originalHistory)
@@ -430,7 +554,6 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await visible('.reports-page')
     await click('a[href="/reports/EXAMPLE-6"]')
     await visible('.report-document')
-    expect(await evaluate('document.querySelector(".report-document").innerText.includes("Temporary demo draft")')).toBe(false)
     await text('Physiotherapist observations')
     await click('nav a[href="/history"]')
     await visible('.history-page')
@@ -438,7 +561,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await click('nav a[href="/"]')
     await visible('.metrics')
     expect(await evaluate("document.querySelector('.recent tbody').innerText")).toBe(recent)
-    await click('.add-patient')
+    await visit('/demo/patients/new')
     await visible('#fullName')
     await layouts()
     await click('button[type=submit]')
@@ -466,14 +589,14 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     expect(await records()).toHaveLength(12)
     await click('a[href="/reports/EXAMPLE-1"]')
     await visible('.report-document')
-    await click('nav a[href="/patients"]')
+    await visit('/demo/patients')
     await visible('.roster')
     await click('a[href="/patients/DEMO-009"]')
     await text('Synthetic history')
     await click('nav a[href="/"]')
     await visible('.metrics')
     expect(await evaluate("Array.from(document.querySelectorAll('.metrics dd'), x => x.textContent).slice(0,2)")).toEqual(['9','12'])
-    await click('nav a[href="/patients"]')
+    await visit('/demo/patients')
     await visible('input[type=search]')
     await layouts()
     await fill('input', 'none-found')
@@ -500,37 +623,18 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await click('button[type=submit]')
     await text('Edited Demo')
     expect(await evaluate('document.querySelector("tbody").innerText')).toBe(history)
-    for (const mode of ['standing', 'sitting']) {
-      await click('button[aria-controls="assessment-choice"]')
-      await visible('#assessment-choice')
-      await layouts()
-      await click('a[href="/assessments/' + mode + '"]')
-      await text('Demo patient DEMO-001')
-      expect(await evaluate('window.history.state.usr')).toBe('DEMO-001')
-      expect(await evaluate('location.pathname + location.search')).toBe('/assessments/' + mode)
-      expect(await evaluate(element(chooser) + '.selectedOptions[0].textContent')).toContain('Edited Demo')
-      await expectDefaults('DEMO-001')
-      if (mode === 'standing') {
-        await dirtyWorkspace()
-        await draft()
-        await switchMode('Sitting')
-        await dirtyWorkspace()
-        await draft()
-        await switchMode('Standing')
-        await dirtyWorkspace()
-        await review()
-        await backFromReview()
-        await click('input[value=front]')
-        await click('input[name=trunk]')
-      }
-      await click('input[name=trunk]')
-      await click('.back')
-      await text('Edited Demo')
-      expect(await evaluate('document.querySelector("tbody").innerText')).toBe(history)
-    }
-    await click('nav a[href="/patients"]')
+    await click('a[href="/patients/DEMO-001/assessment"]')
+    await text('Pose Execution Session')
+    await text('Cobra Pose')
+    expect(await evaluate('document.querySelector("#current-assessment-heading").textContent')).toBe('Cobra Pose')
+    expect(await evaluate('document.querySelector(".execution-step-list li").innerText')).toContain('35 sec')
+    await text('Reference media unavailable')
+    await layouts()
+    await click('.back')
+    await visible('.profile')
+    await visit('/demo/patients')
     await visible('.roster')
-    await click('a[href="/patients/new"]')
+    await click('a[href="/demo/patients/new"]')
     await visible('#fullName')
     await fill('#fullName', 'Cancelled')
     await click('form a')
@@ -538,123 +642,11 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     expect(await evaluate('document.querySelectorAll("tbody tr").length')).toBe(9)
     await click('a[href="/patients/DEMO-009"]')
     await visible('.profile')
-    await click('button[aria-controls="assessment-choice"]')
-    await visible('#assessment-choice')
-    await click('a[href="/assessments/sitting"]')
-    await text('Demo patient DEMO-009')
-    await draft()
-    await click('.assessment-actions a')
-    await visible('.profile')
-    await click('button[aria-controls="assessment-choice"]')
-    await visible('#assessment-choice')
-    await click('a[href="/assessments/sitting"]')
-    await text('Demo patient DEMO-009')
-    await draft()
-    await click('nav a[href="/history"]')
-    await visible('.history-page')
-    expect(await records()).toHaveLength(12)
-    await evaluate('window.history.back()')
-    await text('Demo patient DEMO-009')
-    await review()
-    await fill('#observation', 'x'.repeat(2001))
-    expect(await evaluate('document.querySelector("#observation").value.length')).toBe(2000)
+    await click('a[href="/patients/DEMO-009/assessment"]')
+    await text('Save at least one assessment')
     await send('Page.reload')
     await text('Patient not found')
-    expect(await evaluate(element(chooser) + '.value')).toBe('')
-    await fill(chooser, 'DEMO-001')
-    await expectDefaults('DEMO-001')
-    await review()
-    await fill('#observation', 'Temporary demo draft')
-    await send('Page.reload')
-    await visible(previewButton)
-    await review()
-    await backFromReview()
-    await click('.back')
-    await visible('.profile')
-    await click('nav a[href="/patients"]')
-    await visible('.roster')
-    expect(await evaluate('document.querySelectorAll("tbody tr").length')).toBe(8)
-    await text('Asha Mehta')
-    await click('a[href="/patients/new"]')
-    await visible('#fullName')
-    await fill('#fullName', 'Long demo name '.repeat(8))
-    await fill('#dateOfBirth', '1990-01-01')
-    await click('button[type=submit]')
-    await visible('.profile')
-    await click('button[aria-controls="assessment-choice"]')
-    await visible('#assessment-choice')
-    await click('a[href="/assessments/standing"]')
-    await text('Demo patient DEMO-009')
-    await layouts(true)
-    await send('Page.reload')
-    await text('Patient not found')
-    expect(await evaluate(element(chooser) + '.value')).toBe('')
-    await fill(chooser, 'DEMO-001')
-    await text('Demo patient DEMO-001')
-
-    cameraTest.enabled = true
-    const startCamera = '.camera-area button:first-child'
-    const stopCamera = '.camera-area button:last-child'
-    await evaluate(`navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotAllowedError') }`)
-    await click(startCamera)
-    await text('Camera access was blocked')
-    expect(await evaluate(element(startCamera) + '.disabled')).toBe(false)
-
-    await evaluate(`(() => {
-      window.testTracks = []
-      navigator.mediaDevices.getUserMedia = async ({ audio, video }) => {
-        if (audio !== false || !video) throw new Error('Expected video only')
-        const source = document.createElement('canvas')
-        source.width = 320
-        source.height = 240
-        const context = source.getContext('2d')
-        context.fillStyle = '#ffffff'
-        context.fillRect(0, 0, 320, 240)
-        const stream = source.captureStream(12)
-        const track = stream.getVideoTracks()[0]
-        window.testTracks.push(track)
-        const timer = setInterval(() => {
-          if (track.readyState !== 'live') { clearInterval(timer); return }
-          context.fillRect(0, 0, 320, 240)
-        }, 90)
-        return stream
-      }
-    })()`)
-
-    const live = 'document.querySelector(".camera-surface video").videoWidth === 320'
-    const released = 'window.testTracks.at(-1).readyState === "ended"'
-    await click(startCamera)
-    await waitFor(live)
-    if (hasFullModel) {
-      await waitFor('document.querySelector(".camera-area [role=status]").textContent.includes("No person detected")', 400)
-    }
-    await click('input[name=mirror]')
-    expect(await evaluate('document.querySelector(".camera-surface video").classList.contains("camera-mirrored")')).toBe(true)
-    await click(stopCamera)
-    await waitFor(released + ' && document.querySelector(".camera-surface video").srcObject === null')
-
-    await click(startCamera)
-    await waitFor(live)
-    await fill(chooser, 'DEMO-002')
-    await waitFor(released)
-    await text('Demo patient DEMO-002')
-    await fill(chooser, 'DEMO-001')
-    await text('Demo patient DEMO-001')
-
-    await click(startCamera)
-    await waitFor(live)
-    await switchMode('Sitting')
-    await waitFor(released)
-    await click(startCamera)
-    await waitFor(live)
-    await review()
-    await waitFor(released)
-    await backFromReview()
-    expect(await evaluate('document.querySelector(".camera-surface video").srcObject')).toBe(null)
-
-    await click('.back')
-    await visible('.profile')
-    await click('nav a[href="/patients"]')
+    await visit('/demo/patients')
     await visible('.roster')
     await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
     const tree = await send('Accessibility.getFullAXTree')
@@ -675,6 +667,288 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
       connection.socket.close()
     } else child.kill()
     if (child.exitCode == null) await Promise.race([once(child, 'exit'), delay(2500)])
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
   }
-}, 60000)
+}, 90000)
+
+it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
+  const { server, origin, executions, modelRequests, captureCount } = await serveDemo()
+  const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
+  const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+  const failures: string[] = []
+  const cameraTest = { enabled: true }
+  let connection: Awaited<ReturnType<typeof connect>> | undefined
+  const patientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
+  try {
+    connection = await connect(profile, origin, failures, cameraTest)
+    const { send } = connection
+    for (const domain of ['Page', 'Runtime', 'Network', 'DOMStorage']) await send(domain + '.enable')
+    async function evaluate(expression: string) {
+      const reply = await send('Runtime.evaluate', { expression, returnByValue: true })
+      if (reply.exceptionDetails) throw new Error('Browser assertion failed: ' + expression)
+      return reply.result.value
+    }
+    async function waitFor(expression: string, attempts = 400) {
+      for (let i = 0; i < attempts; i++) {
+        if (await evaluate(expression)) return
+        await delay(25)
+      }
+      throw new Error('Timed out waiting for ' + expression)
+    }
+    const visible = (selector: string) => waitFor(
+      'document.querySelector(' + JSON.stringify(selector) + ')?.getClientRects().length',
+    )
+    const clickText = (value: string) => evaluate(`(() => {
+      const button = Array.from(document.querySelectorAll('button, a'))
+        .find(item => item.textContent?.trim() === ${JSON.stringify(value)});
+      if (!button || button.getAttribute('disabled') !== null) throw new Error('Unavailable button: ' + ${JSON.stringify(value)});
+      button.click();
+      return true;
+    })()`)
+    const text = (value: string) => waitFor('document.body?.innerText.includes(' + JSON.stringify(value) + ')')
+    async function fill(selector: string, value: string) {
+      await evaluate(`(input => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })(document.querySelector(${JSON.stringify(selector)}))`)
+    }
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: 'window.standingFixture = null;',
+    })
+    await send('Page.navigate', { url: origin + '/' })
+    await visible('.add-patient')
+    await clickText('Add Patient')
+    await visible('#fullName')
+    await clickText('Save Patient')
+    await visible('#fullName-error')
+    expect(await evaluate('document.activeElement.id')).toBe('fullName')
+    await fill('#height', '0')
+    await visible('#height-error')
+    for (const [field, value] of Object.entries({ fullName: 'Registration Fixture', dateOfBirth: '1990-04-15',
+      gender: 'Other', contactNumber: '+1 (202) 555-0100', height: '172.4', weight: '68.2',
+      medicalHistory: 'Prior surgery', healthIssues: 'Reported shoulder stiffness', painLevel: '0/10 today' })) {
+      await fill('#' + field, value)
+    }
+    await clickText('Save Patient')
+    await text('Registration Fixture')
+    await text('172.4 cm')
+    await text('Reported shoulder stiffness')
+    await text('No assessments recorded yet.')
+    const registeredPath = await evaluate('location.pathname')
+    expect(registeredPath).toMatch(/^\/patients\/[a-f0-9-]{36}$/)
+    await send('Page.reload')
+    await waitFor("performance.getEntriesByType('navigation')[0]?.type === 'reload'")
+    await text('0/10 today')
+    await clickText('Edit Patient')
+    await visible('#painLevel')
+    expect(await evaluate('document.querySelector("#medicalHistory").value')).toBe('Prior surgery')
+    await fill('#fullName', 'Updated Registration Fixture')
+    await fill('#weight', '69.5')
+    await fill('#painLevel', '')
+    await clickText('Save Changes')
+    await text('Updated Registration Fixture')
+    await text('69.5 kg')
+    expect(await evaluate('location.pathname')).toBe(registeredPath)
+    await clickText('Patients')
+    await visible(`a[href="${registeredPath}"]`)
+    await fill('.patient-filters select:first-of-type', 'Other')
+    await fill('.patient-filters label:nth-child(3) select', 'without')
+    await fill('.patient-search input', 'Updated Registration')
+    await clickText('Search')
+    await waitFor('document.querySelectorAll(".patient-table tbody tr").length === 1')
+    await visible(`a[href="${registeredPath}"]`)
+    await fill('.patient-search input', patientId.slice(0, 10))
+    await clickText('Search')
+    await text('No matching patients')
+    await clickText('Clear filters')
+    await visible(`a[href="/patients/${patientId}"]`)
+    await fill('.patient-search input', patientId.slice(0, 10).toUpperCase())
+    await clickText('Search')
+    await waitFor('document.querySelectorAll(".patient-table tbody tr").length === 1')
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    await send('Emulation.clearDeviceMetricsOverride')
+    await evaluate(`document.querySelector('a[href="/patients/${patientId}"]').click()`)
+    await visible(`a[href="/patients/${patientId}/assessment"]`)
+    await clickText('Start New Assessment')
+    await visible('#current-assessment-heading')
+    await text('Pose Execution Session')
+    await text('No approved image or video has been added.')
+    expect(await evaluate('document.querySelector(".execution-reference [aria-label=\\"Next pose\\"]").innerText'))
+      .toContain('Posture Left View · 1 sec')
+    expect(await evaluate('document.querySelector(".execution-pose-heading").innerText')).toContain('2 sec hold')
+    expect(await evaluate('document.querySelector("nav[aria-label=\\"Main\\"]") === null')).toBe(true)
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('getComputedStyle(document.querySelector(".execution-reference")).position')).toBe('sticky')
+    expect(await evaluate(`(() => {
+      const camera = document.querySelector('.camera-surface').getBoundingClientRect()
+      const guide = document.querySelector('.execution-reference').getBoundingClientRect()
+      return camera.width > guide.width && camera.right < guide.left
+    })()`)).toBe(true)
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('getComputedStyle(document.querySelector(".execution-reference")).position')).toBe('static')
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    await send('Emulation.clearDeviceMetricsOverride')
+    expect(await evaluate('document.querySelector(".camera-area button").disabled')).toBe(false)
+    expect(await evaluate('document.querySelector(".camera-surface video").srcObject')).toBe(null)
+    expect(await evaluate('document.querySelector(".execution-page").innerText')).not.toMatch(/consent|policy version/i)
+    expect(captureCount()).toBe(0)
+    expect(await evaluate('Array.from(document.querySelectorAll(".execution-step-list li span"), item => item.textContent.trim())'))
+      .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Chair Pose · 1 sec'])
+
+    await evaluate(`(() => {
+      window.testTracks = [];
+      navigator.mediaDevices.getUserMedia = async () => {
+        const source = document.createElement('canvas');
+        source.width = 320; source.height = 240;
+        const context = source.getContext('2d');
+        context.fillRect(0, 0, 320, 240);
+        const stream = source.captureStream(12);
+        const track = stream.getVideoTracks()[0];
+        window.testTracks.push(track);
+        const timer = setInterval(() => {
+          if (track.readyState !== 'live') { clearInterval(timer); return; }
+          context.fillRect(0, 0, 320, 240);
+        }, 90);
+        return stream;
+      };
+    })()`)
+    await clickText('Start Camera')
+    await waitFor('document.querySelector(".camera-surface video").videoWidth === 320')
+    await text('No person detected')
+    await text('Unavailable for this pose')
+    if (hasLiteModel) {
+      await fill('select[name="poseModel"]', 'lite')
+      await text('No person detected')
+      expect(modelRequests.slice(-2)).toEqual([modelAsset('full'), modelAsset('lite')])
+      expect(await evaluate('window.testTracks.length')).toBe(1)
+      await fill('select[name="poseModel"]', 'full')
+      await text('No person detected')
+      expect(await evaluate('window.testTracks[0].readyState')).toBe('live')
+    }
+    expect(await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.textContent.trim() === "Start 3-second countdown").disabled')).toBe(true)
+    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
+      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await text('Person detected')
+    await clickText('Start 3-second countdown')
+    await visible('.execution-countdown')
+    await evaluate('window.standingFixture = []')
+    await waitFor('!document.querySelector(".execution-countdown")')
+    await text('Patient visibility is poor')
+    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
+      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    await clickText('Start 3-second countdown')
+    await visible('.execution-timer')
+    await clickText('Pause')
+    const pausedAt = await evaluate('document.querySelector(".execution-timer").textContent')
+    await delay(1100)
+    expect(await evaluate('document.querySelector(".execution-timer").textContent')).toBe(pausedAt)
+    await clickText('Resume')
+    await evaluate('window.standingFixture = []')
+    await text('Hold paused. Bring the patient back into view before resuming.')
+    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
+      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Resume" && !button.disabled)')
+    await clickText('Resume')
+    await text('Timed hold complete')
+    await text('Tracking was interrupted or missing during the timed hold.')
+    await clickText('Retake this assessment')
+    await text('Person detected')
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    await clickText('Start 3-second countdown')
+    await text('Timed hold complete')
+    await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture Left View"')
+    await text('Configured guidance for the left view.')
+    expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Chair Pose · 1 sec')
+    expect(await evaluate('window.testTracks.length')).toBe(1)
+    await waitFor('document.querySelector(".execution-media img")?.naturalWidth > 0')
+    await clickText('Video')
+    await visible('.execution-media video[controls]')
+    await waitFor('document.querySelector(".execution-media-options button:disabled")?.textContent === "Video"')
+    await waitFor('document.querySelector(".execution-media img")?.naturalWidth > 0')
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    await evaluate(`(() => {
+      const point = (x, y) => ({ x, y, z: 0, visibility: 1 });
+      window.standingFixture[11] = point(.3, .3);
+      window.standingFixture[12] = point(.6, .34);
+      window.standingFixture[23] = point(.4, .65);
+      window.standingFixture[24] = point(.7, .65);
+    })()`)
+    await waitFor('document.querySelector(".execution-live-readout .execution-measurements")?.innerText.includes("° (unverified)")')
+    await clickText('Start 3-second countdown')
+    await waitFor('document.querySelector("#current-assessment-heading").textContent === "Chair Pose"')
+    await text('No approved image or video has been added.')
+    await text('Assessment review follows this pose.')
+    await clickText('Skip this assessment')
+    await text('Assessment skipped')
+    await visible('.execution-review-list')
+    expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
+      .toBe('2 timed holds · 1 skipped · 0 incomplete')
+    expect(await evaluate('document.querySelectorAll(".execution-review-step")[1].querySelector(".execution-measurements").textContent'))
+      .toMatch(/Trunk inclination · [\d.]+° \(unverified\)/)
+    await evaluate(`(() => {
+      const field = document.querySelector(".execution-review-step textarea");
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, "Reviewed note");
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`)
+    await clickText('Save review')
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Approve and finalize" && !button.disabled)')
+    await clickText('Approve and finalize')
+    await visible(`a[href="/patients/${patientId}/assessment"]`)
+    let saved = executions()
+    expect(saved).toHaveLength(1)
+    expect(saved[0].status).toBe('completed')
+    expect(saved[0].finalized).toBe(true)
+    expect((saved[0].results as { observation: string }[])[0].observation).toBe('Reviewed note')
+    expect((saved[0].results as { result_valid: boolean }[]).every(result => !result.result_valid)).toBe(true)
+    const postureResults = saved[0].results as { preview_angles: Record<string, number> }[]
+    expect(postureResults[0].preview_angles).toEqual({})
+    expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
+    expect(postureResults[2].preview_angles).toEqual({})
+    expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({
+      elapsed_seconds: 2, detected_samples: expect.any(Number), attempts: 1,
+    })
+
+    await text('Review finalized')
+    await clickText('Start New Assessment')
+    await visible('#current-assessment-heading')
+    await text('Previous result')
+    await clickText('Start Camera')
+    await waitFor('document.querySelector(".camera-surface video")?.videoWidth === 320')
+    await clickText('Stop Camera')
+    await waitFor('window.testTracks.at(-1).readyState === "ended" && !document.querySelector(".camera-surface video").srcObject')
+    await clickText('End Session')
+    await visible('.execution-review-list')
+    expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
+      .toBe('0 timed holds · 0 skipped · 3 incomplete')
+    await clickText('Approve and finalize')
+    await visible(`a[href="/patients/${patientId}/assessment"]`)
+    expect(captureCount()).toBe(0)
+    saved = executions()
+    expect(saved).toHaveLength(2)
+    expect(saved[1].status).toBe('stopped')
+    expect(saved[1].finalized).toBe(true)
+    expect((saved[1].results as { result_valid: boolean }[]).every(result => !result.result_valid)).toBe(true)
+    await visible('.patient-assessment-list li')
+    expect(await evaluate('document.querySelector(".patient-assessment-list li").innerText')).toContain('Completed')
+    expect(await evaluate('window.testTracks.at(-1).readyState')).toBe('ended')
+    await clickText('Patients')
+    await visible(`a[href="/patients/${patientId}"]`)
+    await clickText('Sign out')
+    await visible('.login .sign-in')
+    expect(failures).toEqual([])
+  } finally {
+    server.close()
+    if (connection) {
+      connection.socket.send(JSON.stringify({ id: 99999, method: 'Browser.close' }))
+      connection.socket.close()
+    } else child.kill()
+    if (child.exitCode == null) await Promise.race([once(child, 'exit'), delay(2500)])
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
+  }
+}, 90000)
+})

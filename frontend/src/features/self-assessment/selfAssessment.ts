@@ -1,0 +1,52 @@
+import catalog from '../../../../backend/app/schemas/static_posture_catalog.json'
+
+interface Option { id: string; name: string }
+export interface ApprovedReference {
+  image?: string
+  video?: string
+  captions?: string
+  instructions?: string
+}
+interface AssessmentOption extends Option {
+  instructions?: string
+  approvedReference?: ApprovedReference
+}
+
+export const staticPosture: {
+  category: string
+  name: string
+  groups: { name: string; assessments: AssessmentOption[] }[]
+  flexibilityTypes: Option[]
+} = catalog
+
+export const assessments = new Map(staticPosture.groups.flatMap(group => group.assessments)
+  .map(assessment => [assessment.id, assessment] as const))
+export const assessmentNames = new Map([...assessments].map(([id, { name }]) => [id, name]))
+
+export interface AssessmentStep {
+  assessment_id: string
+  sequence: number
+  duration_seconds: number
+  flexibility_type: string | null
+}
+
+export interface SelfAssessmentConfig {
+  revision: number
+  steps: AssessmentStep[]
+}
+
+export const emptyConfig: SelfAssessmentConfig = { revision: 0, steps: [] }
+
+export const maxDurationSeconds = 2_147_483_647
+
+export function validDuration(value: number) {
+  return Number.isInteger(value) && value > 0 && value <= maxDurationSeconds
+}
+
+export function moveStep<T>(rows: T[], current: number, next: number): T[] {
+  if (!Number.isInteger(next) || next < 0 || next >= rows.length || next === current) return rows
+  const reordered = [...rows]
+  const [row] = reordered.splice(current, 1)
+  reordered.splice(next, 0, row)
+  return reordered
+}

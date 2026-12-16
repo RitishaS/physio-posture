@@ -1,6 +1,5 @@
 import { useDemoData } from '../features/demo/DemoDataProvider'
 import { Link } from 'react-router'
-import AssessmentCard from '../features/dashboard/AssessmentCard'
 import OverviewCard from '../features/dashboard/OverviewCard'
 import RecentAssessments from '../features/dashboard/RecentAssessments'
 import { summarizeDashboard } from '../features/dashboard/dashboardData'
@@ -31,20 +30,9 @@ export default function DashboardPage() {
 
       <section className="quick-actions">
         <h2>Quick actions</h2>
-        <Link to="/assessments"><span aria-hidden="true">+</span> New assessment</Link>
         <Link className="add-patient" to="/patients/new">Add Patient</Link>
       </section>
 
-      <section>
-        <div className="posture-heading">
-          <h2>Posture assessments</h2>
-          <p>Preview only. Configure Standing or Sitting posture settings.</p>
-        </div>
-        <div className="posture-links">
-          <AssessmentCard mode="standing" />
-          <AssessmentCard mode="sitting" />
-        </div>
-      </section>
       <RecentAssessments rows={summary.recentAssessments} />
     </div>
   )

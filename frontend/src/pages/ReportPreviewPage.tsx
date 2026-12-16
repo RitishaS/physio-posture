@@ -6,7 +6,7 @@ import { useDemoData } from '../features/demo/DemoDataProvider'
 import type { DemoPatient } from '../features/patients/patientData'
 import './Reports.css'
 
-export function ReportDocument({ patient, record }: { patient: DemoPatient; record: DemoAssessment }) {
+function ReportDocument({ patient, record }: { patient: DemoPatient; record: DemoAssessment }) {
   return <article className="report-document" aria-labelledby="report-title">
     <header>
       <div className="report-row"><Brand /><span className="preview-badge">Demo preview only</span></div>

@@ -1,18 +1,22 @@
 import { useRef, useState, type FormEvent } from 'react'
 import Brand from '../components/branding/Brand'
 import { emailError, passwordError } from '../features/auth/loginValidation'
+import { clinicalApi, ClinicalError } from '../features/auth/clinicalApi'
 import './LoginPage.css'
 
-export default function LoginPage() {
+export default function LoginPage({ onClinicianSignIn }: { onClinicianSignIn?: () => void }) {
   const email = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const [emailMessage, setEmailMessage] = useState<string>()
   const [passwordMessage, setPasswordMessage] = useState<string>()
   const [visible, setVisible] = useState(false)
   const [checked, setChecked] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [serviceMessage, setServiceMessage] = useState('')
 
-  function validate(event: FormEvent<HTMLFormElement>) {
+  async function validate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (pending) return
     const first = emailError(email.current!.value)
     const second = passwordError(password.current!.value)
     setEmailMessage(first)
@@ -20,6 +24,25 @@ export default function LoginPage() {
     setChecked(!first && !second)
     if (first) email.current?.focus()
     else if (second) password.current?.focus()
+    else if (onClinicianSignIn) {
+      setPending(true)
+      setServiceMessage('')
+      try {
+        await clinicalApi.login(email.current!.value.trim(), password.current!.value)
+        if (password.current) {
+          password.current.value = ''
+          onClinicianSignIn()
+        }
+      } catch (error) {
+        setServiceMessage(error instanceof ClinicalError && error.status === 401
+          ? 'Email or password is incorrect.'
+          : error instanceof ClinicalError && error.status === 429
+            ? 'Too many attempts. Try again shortly.'
+            : 'Sign-in is unavailable. Try again.')
+      } finally {
+        setPending(false)
+      }
+    }
   }
 
   return (
@@ -61,14 +84,15 @@ export default function LoginPage() {
             </div>
             <p className="field-error" id="password-error" aria-live="polite">{passwordMessage}</p>
           </div>
-          <button className="sign-in" type="submit">Sign in</button>
+          <button className="sign-in" type="submit" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</button>
           <p id="login-note" role="status">
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="12" cy="12" r="9" /><path d="M12 11v6m0-10v2" />
             </svg>
-            <span>Authentication is not connected yet. {checked
+            {onClinicianSignIn ? <span>{serviceMessage || 'Use your provisioned clinician account.'}</span>
+              : <span>Authentication is not connected yet. {checked
               ? 'No sign-in request was sent.'
-              : 'Please use test details only.'}</span>
+              : 'Please use test details only.'}</span>}
           </p>
         </form>
       </div>
