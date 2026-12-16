@@ -9,20 +9,23 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.api.assessments import to_result
 from app.clinical_access import authorized_capture, consent_status, latest_consent, owned_patient, require_camera_consent
 from app.clinical_auth import (
     PASSWORD_HASHER, SESSION_COOKIE, ActiveClinician, csrf_token, current_clinician, require_origin, secure_transport,
     session_hash,
 )
-from app.clinical_patients import patient_assessments, patient_directory
+from app.clinical_patients import latest_standing_revision, patient_assessments, patient_directory
 from app.db import database_session
+from app.models.assessment import StandingAssessment
 from app.models.clinical import (
     ClinicalAudit, Clinician, ClinicianSession, ConsentEvent, Patient, PatientSelfAssessment, StandingCapture,
 )
 from app.schemas.clinical import (
-    CaptureDetails, CaptureInput, ClinicianProfileInput, ConsentChange, ConsentScope, Credentials,
+    CaptureDetails, CaptureInput, ConsentChange, ConsentScope, Credentials,
     PatientConsent, PatientDetails, PatientInput, PatientRecord, PatientSearch, PatientSummary, SessionDetails,
 )
+from app.schemas.assessments import StandingRevision
 from app.schemas.self_assessments import Category, SelfAssessmentConfig
 
 router = APIRouter(prefix="/api/clinician", tags=["Clinician"])
@@ -71,23 +74,6 @@ def get_session(identity: Identity, database: Database) -> SessionDetails:
     clinician = database.get(Clinician, identity.id)
     if clinician is None:
         raise HTTPException(status_code=401, detail="Clinician sign-in required.")
-    return SessionDetails(
-        csrf_token=identity.csrf_token, expires_at=identity.expires_at, email=clinician.email,
-        display_name=clinician.display_name,
-    )
-
-
-@router.put("/profile")
-def update_clinician_profile(
-    body: ClinicianProfileInput, identity: Identity, database: Database,
-) -> SessionDetails:
-    with database.begin():
-        clinician = database.scalar(select(Clinician).where(Clinician.id == identity.id).with_for_update())
-        if clinician is None:
-            raise HTTPException(status_code=401, detail="Clinician sign-in required.")
-        if clinician.display_name != body.display_name:
-            clinician.display_name = body.display_name
-            database.add(ClinicalAudit(action="clinician_profile_updated", clinician_id=identity.id))
     return SessionDetails(
         csrf_token=identity.csrf_token, expires_at=identity.expires_at, email=clinician.email,
         display_name=clinician.display_name,
@@ -145,11 +131,30 @@ def edit_patient(patient_id: UUID, body: PatientInput, identity: Identity, datab
 @router.get("/patients/{patient_id}")
 def get_patient(
     patient_id: UUID, identity: Identity, database: Database, include_assessments: bool = False,
+    include_incomplete: bool = False,
 ) -> PatientDetails:
     patient = owned_patient(database, patient_id, identity.id)
     record = PatientRecord.model_validate(patient, from_attributes=True)
-    history = patient_assessments(database, identity.id, patient.id) if include_assessments else []
+    history = patient_assessments(database, identity.id, patient.id, include_incomplete=include_incomplete) if include_assessments else []
     return PatientDetails(**record.model_dump(), assessments=history)
+
+
+@router.get("/patients/{patient_id}/standing-assessments/{assessment_id}")
+def get_saved_standing_assessment(
+    patient_id: UUID, assessment_id: UUID, identity: Identity, database: Database,
+) -> StandingRevision:
+    owned_patient(database, patient_id, identity.id)
+    assessment = database.scalar(select(StandingAssessment).where(
+        StandingAssessment.id == assessment_id,
+        StandingAssessment.patient_id == patient_id,
+        StandingAssessment.clinician_id == identity.id,
+    ))
+    if assessment is None:
+        raise HTTPException(status_code=404, detail="Standing assessment not found.")
+    revision = latest_standing_revision(database, assessment_id)
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Standing assessment not found.")
+    return to_result(assessment, revision)
 
 
 @router.get("/patients/{patient_id}/self-assessment/{category}")

@@ -90,7 +90,7 @@ class PatientAssessment(Payload):
     id: UUID
     kind: Literal["full", "standing"]
     recorded_at: datetime
-    status: Literal["completed", "stopped", "recorded"]
+    status: Literal["completed", "stopped", "recorded", "in_progress"]
     finalized: bool
     view: str | None = None
     side: str | None = None

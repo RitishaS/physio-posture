@@ -29,15 +29,9 @@
 .report-tools { margin: .75rem 0 1.25rem; }
 .report-tools .report-row { justify-content: flex-start; }
 .report-tools button {
-  padding: .5rem .875rem;
   min-height: 44px;
-  font-weight: 500;
-  color: #536359;
-  background: #ecefe9;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  cursor: not-allowed;
 }
+.report-tools button:disabled { opacity: .65; cursor: wait; }
 .report-tools p { font-size: .875rem; margin-top: .5rem; }
 .report-document {
   background: var(--color-surface);
@@ -51,6 +45,7 @@
   border-top: 1px solid var(--color-border);
   padding-block: 1.125rem;
 }
+.report-document section section { border: 0; padding-bottom: 0; }
 .report-document h2 {
   font-size: 1.0625rem;
   color: var(--color-primary-hover);
@@ -63,18 +58,9 @@
   gap: .875rem 1.5rem;
 }
 .report-document dt { color: #536359; font-size: .8125rem; }
-.report-document dd { margin: .125rem 0 0; font-weight: 500; }
+.report-document h3 { margin: 0 0 .5rem; font-size: .9375rem; }
+.report-document dd { margin: .125rem 0 0; font-weight: 500; white-space: pre-wrap; }
 .report-document p { color: var(--color-text-primary); }
-.report-snapshot {
-  background: var(--color-background);
-  padding: 1.5rem .5rem;
-  text-align: center;
-}
-.report-document footer {
-  padding: 1rem;
-  background: var(--color-beige);
-  font-size: .875rem;
-}
 @media (max-width: 719px), (min-width: 900px) and (max-width: 999px) {
   .reports-page .patient-table td:last-child {
     grid-column: 1 / -1;
@@ -92,4 +78,19 @@
   .report-document dl { grid-template-columns: minmax(0, 1fr); }
   .report-tools button { flex: 1 1 auto; }
   .report-preview nav { gap: 0 1rem; }
+}
+
+@media print {
+  @page assessment-report { size: A4; margin: 16mm; }
+  body:has(.report-document) { background: white; }
+  .shell:has(.report-document) { display: block; }
+  .shell:has(.report-document) > :not(main),
+  .shell:has(.report-document) > main > .notice,
+  .shell:has(.report-document) .report-preview > :not(.report-document) { display: none !important; }
+  .shell > main:has(> .report-preview), .report-document { padding: 0; }
+  .report-preview { width: auto; margin: 0; }
+  .report-document { border: 0; box-shadow: none; page: assessment-report; }
+  .report-document :is(h1, h2, h3, dt) { break-after: avoid; }
+  .report-document dl { display: block; }
+  .report-document dl > div { margin-block: .45rem; }
 }

@@ -30,10 +30,17 @@ describe('Physio AI navigation', () => {
 
   it('opens the clinician sign-in form at /login', () => {
     const html = page('/login')
-    expect(html).toContain('Sign in to your physiotherapy workspace.')
-    expect(html).toContain('Use your provisioned clinician account.')
+    expect(html).toContain('type="submit">Sign In')
     expect(html).toContain('type="password"')
   })
+
+  it.each(['/signup', '/sign-up', '/register', '/registration', '/clinician/register'])(
+    'has no public account registration page at %s', path => {
+      const html = page(path)
+      expect(html).toContain('<h1>Page not found</h1>')
+      expect(html).not.toContain('type="password"')
+    },
+  )
 
   it('lists Dashboard, Patients, History and Reports in the sidebar', () => {
     const html = page('/')

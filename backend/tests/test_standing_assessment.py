@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from alembic import command
@@ -12,9 +14,11 @@ from sqlalchemy import inspect, update
 from sqlalchemy.orm import Session
 
 from app.api.assessments import StandingAccess, authorize_standing
+from app.clinical_auth import current_clinician
 from app.db import database_url
 from app.main import create_app
 from app.models.assessment import StandingProtocol
+from app.models.clinical import Clinician, Patient
 from app.schemas.assessments import ProtocolDefinition, StandingRevisionInput
 
 ROOT = "/api/assessments/standing"
@@ -125,6 +129,42 @@ def test_migration_round_trip(postgres):
         connection.rollback()
         command.upgrade(config, "head")
         assert expected <= set(inspect(connection).get_table_names())
+
+
+def test_reads_latest_saved_standing_revision_without_a_live_capture(postgres, authorized):
+    client, application, access = authorized
+    with Session(postgres) as database, database.begin():
+        database.add(Clinician(id=access.clinician_id, email="standing-history@example.test", password_hash="fixture"))
+        database.flush()
+        database.add(Patient(id=access.patient_id, clinician_id=access.clinician_id,
+                             full_name="Fixture Patient", date_of_birth=date(2000, 1, 1)))
+    assessment_id = uuid4()
+    revisions = f"{ROOT}/{assessment_id}/revisions"
+    assert client.put(f"{revisions}/1", json=capture()).status_code == 200
+    saved = client.put(f"{revisions}/2", json={**capture(), "finalized": True})
+    assert saved.status_code == 200
+    path = f"/api/clinician/patients/{access.patient_id}/standing-assessments/{assessment_id}"
+    assert client.get(path).status_code == 401
+    application.dependency_overrides[current_clinician] = lambda: SimpleNamespace(id=access.clinician_id)
+    assert client.get(path).json() == saved.json()
+    assert client.get(path.replace(str(access.patient_id), str(uuid4()))).status_code == 404
+    assert client.get(path.replace(str(assessment_id), str(uuid4()))).status_code == 404
+    report_path = f"/api/clinician/assessment-reports/{assessment_id}"
+    report = client.get(report_path)
+    assert report.status_code == 200
+    assert report.json()["revision"] == 2
+    sections = {section["title"]: section for section in report.json()["sections"]}
+    assert sections["Patient information"]["fields"][0]["value"] == "Fixture Patient"
+    assert [item["value"] for item in sections["Assessment results"]["groups"][0]["fields"]] == [
+        "Unavailable - occluded", "0 deg", "visible",
+    ]
+    assert client.get(report_path + "/pdf", params={"kind": "standing", "revision": 2}).content.startswith(b"%PDF-")
+    application.dependency_overrides[current_clinician] = lambda: SimpleNamespace(id=uuid4())
+    assert client.get(path).status_code == 404
+    assert client.get(report_path).status_code == 404
+    assert client.get(report_path + "/pdf", params={"kind": "standing", "revision": 2}).status_code == 404
+    del application.dependency_overrides[current_clinician]
+    assert client.get(report_path).status_code == 401
 
 
 def test_round_trip_and_finalized_revision_history(postgres, authorized):

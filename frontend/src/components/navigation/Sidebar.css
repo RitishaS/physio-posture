@@ -52,38 +52,6 @@
   overflow-wrap: anywhere;
 }
 .sidebar-profile-message { margin: 0; font-size: .75rem; }
-.sidebar-profile-form { display: grid; gap: var(--space-2); min-width: 0; }
-.sidebar-profile-form label { font-size: .75rem; font-weight: 500; }
-.sidebar-profile-form input {
-  width: 100%;
-  min-width: 0;
-  min-height: 2.5rem;
-  box-sizing: border-box;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
-  font: inherit;
-  font-size: .875rem;
-}
-.sidebar-profile-form input:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-.sidebar-profile-form-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
-.sidebar-profile-edit {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-primary);
-  font: inherit;
-  font-size: .75rem;
-  font-weight: 600;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.sidebar-profile-edit:hover { color: var(--color-primary-hover); }
-.sidebar-profile-edit:disabled { cursor: wait; opacity: .7; }
-.sidebar-profile-edit:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 .sidebar-profile-action {
   display: flex;
   width: 100%;
