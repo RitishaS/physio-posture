@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
+import PatientAssessmentComparison from '../features/assessment/PatientAssessmentComparison'
 import { formatRecordedTime, historyStatus, historyStatuses } from '../features/assessment/assessmentHistory'
 import { clinicalApi, ClinicalError, type PatientAssessment, type PatientProfile } from '../features/auth/clinicalApi'
 import { ageAt } from '../features/patients/patientData'
@@ -63,6 +64,7 @@ export default function ClinicalPatientProfile({ patientId, today }: { patientId
           {previous.map(assessment => <li key={`${assessment.kind}:${assessment.id}`}><AssessmentDetails assessment={assessment} /></li>)}
         </ul> : <p>No earlier assessments recorded.</p>}
       </section>
+      <PatientAssessmentComparison patientId={patient.id} assessments={patient.assessments} />
     </> : <section className="patient-panel">
       {error === undefined ? <p role="status">Loading patient…</p> : <>
         <p role="alert">{error === 401 ? 'Sign in to open this patient profile.' : error === 404 ? 'Patient not found.'

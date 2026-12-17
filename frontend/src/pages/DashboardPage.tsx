@@ -11,16 +11,16 @@ export default function DashboardPage() {
     <div className="dashboard">
       <header className="dashboard-heading">
         <div>
+          <p id="dashboard-note">Clinical records</p>
           <h1>Welcome back</h1>
           <p>Here's an overview of your practice.</p>
         </div>
-        <p id="dashboard-note">Clinical records</p>
+        <Link className="add-patient" to="/patients/new">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          Add Patient
+        </Link>
       </header>
-
-      <section className="quick-actions">
-        <h2>Quick actions</h2>
-        <Link className="add-patient" to="/patients/new">Add Patient</Link>
-      </section>
 
       {loading && <p role="status">Loading clinical records…</p>}
       {error !== undefined && <section className="dashboard-surface dashboard-message">

@@ -109,6 +109,42 @@ async function serveDemo({ authenticated = true } = {}) {
     const url = new URL(request.url ?? '/', 'http://localhost')
     if (url.pathname.startsWith('/api/clinician/')) {
       const path = url.pathname
+      const comparisonPath = path.match(/^\/api\/clinician\/patients\/([^/]+)\/assessment-comparison(\/pdf)?$/)
+      if (comparisonPath) {
+        if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
+        const patient = patients.get(comparisonPath[1])
+        const records = ['first_id', 'second_id'].map(key => executions.get(url.searchParams.get(key) ?? ''))
+        const [first, second] = records
+        if (!patient || !first || !second || records.some(record => record?.patient_id !== patient.id)) {
+          return json(response, { detail: 'Not found' }, 404)
+        }
+        const [before, after] = [first, second].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+        if (comparisonPath[2] && reportPdf) {
+          response.writeHead(200, { 'Content-Type': 'application/pdf' })
+          return response.end(reportPdf)
+        }
+        const meta = (record: Record<string, unknown>) => ({
+          id: record.id, kind: 'full', title: 'Full assessment', revision: record.revision, recorded_at: record.created_at,
+        })
+        const trunk = (record: Record<string, unknown>) =>
+          (record.results as { assessment_id: string; preview_angles: { trunk?: number } }[])
+            .find(result => result.assessment_id === 'posture-left')?.preview_angles.trunk
+        const previousTrunk = trunk(before)
+        const currentTrunk = trunk(after)
+        if (previousTrunk === undefined || currentTrunk === undefined) {
+          return json(response, { detail: 'Missing fixture measurement' }, 500)
+        }
+        return json(response, {
+          patient_id: patient.id, patient_name: patient.full_name, previous: meta(before), current: meta(after),
+          rows: [
+            { parameter: 'Trunk inclination', previous: previousTrunk.toFixed(1) + '°',
+              current: currentTrunk.toFixed(1) + '°', difference: (currentTrunk - previousTrunk).toFixed(1) + '°',
+              comparable: true },
+            { parameter: 'Right view', previous: 'Not performed in previous assessment', current: '4°',
+              difference: 'Unavailable', comparable: false },
+          ],
+        })
+      }
       const reportPath = path.match(/^\/api\/clinician\/assessment-reports\/([^/]+)(\/pdf)?$/)
       if (reportPath) {
         if (!signedIn) return json(response, { detail: 'Sign in required' }, 401)
@@ -286,6 +322,18 @@ async function serveDemo({ authenticated = true } = {}) {
   return {
     origin: 'http://127.0.0.1:' + address.port, server, modelRequests, clinicianPassword,
     setReportPdf: (pdf: Buffer) => { reportPdf = pdf },
+    addCompletedExecution: (sourceId: string, trunk: number) => {
+      const source = executions.get(sourceId)
+      if (!source) throw new Error('Missing completed assessment fixture')
+      const record = structuredClone(source)
+      const id = randomUUID()
+      const pose = (record.results as { assessment_id: string; preview_angles: { trunk?: number } }[])
+        .find(result => result.assessment_id === 'posture-left')
+      if (!pose) throw new Error('Missing saved posture result')
+      pose.preview_angles.trunk = trunk
+      executions.set(id, { ...record, id, created_at: new Date(Date.now() + 1000 * executions.size).toISOString() })
+      return id
+    },
     captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
@@ -435,6 +483,10 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     expect(await evaluate("document.body.innerText.includes('EXAMPLE-')")).toBe(false)
     expect(await evaluate(element('a[href^="/assessments"], .posture-links') + ' === null')).toBe(true)
     await layouts()
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.querySelector(".dashboard h1").getBoundingClientRect().top')).toBeLessThan(320)
+    expect(await evaluate('getComputedStyle(document.querySelector(".sidebar nav")).display')).toBe('none')
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
     for (const path of ['/assessments', '/assessments/standing', '/assessments/sitting', '/clinician/standing', '/clinician/sitting']) {
       await visit(path)
       await text('Page not found')
@@ -618,7 +670,8 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveDemo()
+  const { server, origin, executions, modelRequests, captureCount, clinicianPassword, setReportPdf,
+    addCompletedExecution } = await serveDemo()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -667,10 +720,33 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.add-patient')
     await visible('.sidebar-profile-avatar')
     await visible('.sidebar-profile-email')
-    expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
-    expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
-    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile").getAttribute("aria-label")')).toBe('Physiotherapist profile')
+    expect(await evaluate('document.querySelector(".sidebar-profile-email").title')).toBe('doctor@example.test')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").title')).toBe('Avery Taylor')
     expect(await evaluate('document.querySelector(".sidebar-profile input, .sidebar-profile form")')).toBeNull()
+    for (const width of [320, 390, 900, 1440]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 850, deviceScaleFactor: 1, mobile: false })
+      expect(await evaluate(`(() => {
+        const card = document.querySelector('.sidebar-profile-card')
+        const name = card.querySelector('.sidebar-profile-name')
+        const email = card.querySelector('.sidebar-profile-email')
+        const button = card.querySelector('button')
+        const originalName = name.textContent
+        const originalEmail = email.textContent
+        name.textContent = 'Dr. Avery Taylor-Chandrasekhar'
+        email.textContent = 'doctor.with.a.long.address@physiotherapy.example.test'
+        const cardBounds = card.getBoundingClientRect()
+        const emailBounds = email.getBoundingClientRect()
+        const buttonBounds = button.getBoundingClientRect()
+        const compact = cardBounds.height < 68 && emailBounds.right <= buttonBounds.left &&
+          email.scrollWidth > email.clientWidth && getComputedStyle(email).textOverflow === 'ellipsis' &&
+          buttonBounds.right <= cardBounds.right && button.textContent.trim() === 'Sign Out'
+        name.textContent = originalName
+        email.textContent = originalEmail
+        return compact
+      })()`), `profile layout at ${width}px`).toBe(true)
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false })
     await visible('.metrics')
     expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), item => item.textContent)'))
       .toEqual(['1', '0', '0'])
@@ -921,6 +997,9 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.report-document')
     await text('Synthetic Patient')
     await text('Assessment results')
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false })
     await evaluate('window.print = () => { window.reportPrintRequested = true; }')
     await clickText('Print Report')
     await waitFor('window.reportPrintRequested === true')
@@ -943,6 +1022,9 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
       return waitFor(`document.querySelectorAll(".history-page tbody tr").length === ${count}`)
     }
     await historyRows(savedCount)
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false })
     await fill('#history-query', 'missing patient')
     await text('No matching assessments')
     await fill('#history-query', 'SYnTHetic')
@@ -984,6 +1066,36 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.sidebar-profile-email')
     expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
     expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
+    const original = String(saved[0].id)
+    const stopped = String(saved[1].id)
+    const another = addCompletedExecution(original, 0)
+    const newest = addCompletedExecution(original, 4)
+    await visible(`a[href="/patients/${patientId}"]`)
+    await evaluate(`document.querySelector('a[href="/patients/${patientId}"]').click()`)
+    await visible('#comparison-first')
+    expect(await evaluate('Array.from(document.querySelector("#comparison-first").options, option => option.value)'))
+      .toEqual([`full:${newest}`, `full:${another}`, `full:${original}`])
+    expect(await evaluate('document.querySelector("#comparison-first").innerHTML')).not.toContain(stopped)
+    await fill('#comparison-first', `full:${original}`)
+    await clickText('Compare Assessments')
+    await text('Comparison report')
+    await text('Not performed in previous assessment')
+    await fill('#comparison-first', `full:${another}`)
+    await waitFor('!document.querySelector(".patient-comparison-preview")')
+    await clickText('Compare Assessments')
+    await text('4.0°')
+    expect(await evaluate('Array.from(document.querySelectorAll(".comparison-pair a"), link => link.getAttribute("href"))'))
+      .toEqual([`/reports/${another}?kind=full`, `/reports/${newest}?kind=full`])
+    expect(await evaluate('document.querySelectorAll(".comparison-image").length')).toBe(2)
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    const comparisonFile = join(profile, `assessment-comparison-${another}-${newest}.pdf`)
+    await clickText('Download Comparison PDF')
+    for (let attempt = 0; attempt < 100 && !existsSync(comparisonFile); attempt++) await delay(30)
+    expect(readFileSync(comparisonFile)).toEqual(printablePdf)
+    await clickText('Open previous report')
+    await visible('.report-document')
+    await text('Posture Assessment Report')
     expect(failures).toEqual([])
   } finally {
     server.close()

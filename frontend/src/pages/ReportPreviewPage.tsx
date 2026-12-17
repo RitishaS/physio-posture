@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import Brand from '../components/branding/Brand'
+import { downloadReportPdf } from '../features/assessment/downloadReportPdf'
 import { clinicalApi, ClinicalError, type AssessmentReport, type AssessmentReportSection } from '../features/auth/clinicalApi'
 import './Reports.css'
 
@@ -54,14 +55,7 @@ function ReportPreview({ assessmentId, kind }: { assessmentId: string; kind?: As
     try {
       const file = await clinicalApi.assessmentReportPdf(source, request.signal)
       if (request.signal.aborted) return
-      const url = URL.createObjectURL(file)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'assessment-' + source.assessment_id + '.pdf'
-      document.body.append(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      downloadReportPdf(file, 'assessment-' + source.assessment_id + '.pdf')
     } catch (error) {
       if (!request.signal.aborted) setDownloadError(error instanceof ClinicalError ? error.status : 503)
     } finally {

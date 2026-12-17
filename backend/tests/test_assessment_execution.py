@@ -335,3 +335,77 @@ def test_session_can_end_with_already_saved_results_after_capture_closes(executi
     })
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["status"] == "stopped"
+
+
+def test_patient_comparison_preview_and_pdf_use_completed_saved_results(execution_client, postgres):
+    client, clinician_id, patient_id, capture_id = execution_client
+    config = f"/api/clinician/patients/{patient_id}/self-assessment/static-posture"
+    front = {"assessment_id": "posture-anterior", "sequence": 1, "duration_seconds": 8, "flexibility_type": None}
+    left = {**front, "assessment_id": "posture-left", "sequence": 2}
+    right = {**left, "assessment_id": "posture-right"}
+
+    def save_execution(steps, readings, config_revision, *, finalized=True):
+        saved = client.put(config, json={"steps": steps, "revision": config_revision})
+        assert saved.status_code == 200, saved.text
+        execution_id = str(uuid4())
+        started = client.post(ROOT, json={
+            "execution_id": execution_id, "patient_id": str(patient_id), "capture_id": str(capture_id),
+        })
+        assert started.status_code == 201, started.text
+        results = [
+            result(step, status="completed", elapsed_seconds=8, detected_samples=4, landmark_count=33,
+                   unavailable_reason="protocol-unapproved", preview_angles=angles)
+            for step, angles in zip(steps, readings, strict=True)
+        ]
+        completed = client.put(f"{ROOT}/{execution_id}", json={
+            "revision": 0, "status": "completed", "results": results, "finalized": finalized,
+        })
+        assert completed.status_code == 200, completed.text
+        return completed.json()
+
+    previous = save_execution([front, left], [{"shoulder": 0, "hip": 8.2}, {"trunk": 2.5}], 3)
+    current = save_execution([front, right], [{"shoulder": 4.25, "hip": 7.1, "trunk": 3}, {"trunk": 9}], 4)
+    pending = save_execution([front], [{"trunk": 3}], 5, finalized=False)
+    path = f"/api/clinician/patients/{patient_id}/assessment-comparison"
+    # A newer-first selection still compares in recorded order.
+    params = {"first_id": current["id"], "first_kind": "full", "second_id": previous["id"], "second_kind": "full"}
+    report = client.get(path, params=params)
+    assert report.status_code == 200, report.text
+    comparison = report.json()
+    assert comparison["previous"]["id"] == previous["id"]
+    assert comparison["current"]["id"] == current["id"]
+    assert [(row["previous"], row["current"], row["difference"]) for row in comparison["rows"]] == [
+        ("0°", "4.25°", "+4.25°"),
+        ("8.2°", "7.1°", "-1.1°"),
+        ("Unavailable in previous assessment", "3°", "Unavailable"),
+        ("2.5°", "Not performed in current assessment", "Unavailable"),
+        ("Not performed in previous assessment", "9°", "Unavailable"),
+    ]
+    revisions = {"previous_revision": previous["revision"], "current_revision": current["revision"]}
+    pdf = client.get(path + "/pdf", params={**params, **revisions})
+    assert pdf.status_code == 200
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.headers["cache-control"] == "no-store"
+    assert pdf.headers["content-disposition"].startswith('attachment; filename="assessment-comparison-')
+    content = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf.content)).pages)
+    for expected in ("Assessment Comparison Report", "Synthetic Patient", str(patient_id), "+4.25°", "-1.1°",
+                     "Not performed in current assessment", "Not performed in previous assessment"):
+        assert expected in content
+    assert client.get(path + "/pdf", params={**params, **revisions, "current_revision": 0}).status_code == 409
+    assert client.get(path, params={**params, "first_id": pending["id"]}).status_code == 409
+    assert client.get(path, params={**params, "first_id": previous["id"]}).status_code == 422
+    assert client.get(path, params={**params, "first_id": uuid4()}).status_code == 404
+    for original in (previous, current):
+        assert client.get(f"{ROOT}/{original['id']}").json() == original
+        assert client.get(f"/api/clinician/assessment-reports/{original['id']}").status_code == 200
+
+    other_patient_id = uuid4()
+    with Session(postgres) as database, database.begin():
+        database.add(Patient(id=other_patient_id, clinician_id=clinician_id, full_name="Another Patient",
+                             date_of_birth=date(2000, 1, 1)))
+    other_path = path.replace(str(patient_id), str(other_patient_id))
+    assert client.get(other_path, params=params).status_code == 404
+    assert client.get(other_path + "/pdf", params={**params, **revisions}).status_code == 404
+    with TestClient(create_app(engine=postgres)) as unauthenticated:
+        assert unauthenticated.get(path, params=params).status_code == 401
+        assert unauthenticated.get(path + "/pdf", params={**params, **revisions}).status_code == 401
