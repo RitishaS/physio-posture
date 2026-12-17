@@ -13,6 +13,7 @@ const models = createPoseLandmarkerSession()
 const poseViews = { front: 'front', back: 'rear', left: 'left_side', right: 'right_side' } satisfies Record<View, VisualizationView>
 
 export type PosePreviewOptions = {
+  selectedAngles?: readonly string[]
   mode: 'standing' | 'sitting' | 'general' | 'landmarks'; view: View; preferences: AssessmentState['preferences']
 }
 
@@ -34,7 +35,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   let currentView = initialOptions.view
   let currentPose: DetectedPose | undefined
 
-  function configure({ mode, view, preferences }: PosePreviewOptions) {
+  function configure({ mode, view, preferences, selectedAngles }: PosePreviewOptions) {
     if (view !== currentView || mode !== currentMode) {
       renderer.render()
       currentMode = mode
@@ -45,6 +46,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
     showPose = !landmarksOnly || preferences.landmarks
     if (!showPose) renderer.render()
     renderer.setVisualization(landmarksOnly ? 'general' : mode, poseViews[view])
+    renderer.setStandingSelection(mode === 'standing' && live ? selectedAngles : undefined)
     renderer.setMirrored(preferences.mirror)
     renderer.setStaticSkeletonVisible(preferences.skeleton)
     renderer.setAllLandmarksVisible(preferences.landmarks)
@@ -53,6 +55,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   }
 
   configure(initialOptions)
+  const unsubscribe = live?.onInvalidate(renderer.clearStandingFrame)
   const invalidate = () => live?.invalidate()
   video.addEventListener('resize', invalidate)
   video.addEventListener('stalled', invalidate)
@@ -68,6 +71,8 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
       isCameraActive: () => video.srcObject === stream && tracks.some(track => track.readyState === 'live'),
       onPose: pose => {
         currentPose = pose
+        // Standing draws after measurement. Empty poses also arrive outside inference.
+        if (pose && live && currentMode === 'standing') return
         renderer.render(showPose ? pose?.landmarks : undefined)
       },
       onInferenceStart: (onFrame || live) && (() => {
@@ -77,7 +82,12 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
         return (pose, completedAt) => {
           if (disposed) return
           if (width !== video.videoWidth || height !== video.videoHeight || document.hidden) invalidate()
-          else complete?.(pose, completedAt)
+          else {
+            const frame = complete?.(pose, completedAt)
+            if (pose && live && currentMode === 'standing' && (!complete || frame)) {
+              renderer.render(pose.landmarks, undefined, undefined, frame)
+            }
+          }
           onFrame?.(pose, width, height)
         }
       }),
@@ -102,6 +112,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
     },
     dispose() {
       disposed = true
+      unsubscribe?.()
       video.removeEventListener('resize', invalidate)
       video.removeEventListener('stalled', invalidate)
       for (const track of tracks) {

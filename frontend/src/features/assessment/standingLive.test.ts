@@ -32,6 +32,46 @@ function harness(id = 'posture-left') {
 }
 
 describe('Standing live adapter', () => {
+  it.each(['valid', 'loss'])('blocks older and tied reacquisition and delayed %s callbacks after loss', kind => {
+    const { live, sample, time, advance, pose } = harness('posture-anterior')
+    const start = () => live.begin(640, 480)!
+    sample(5)
+    live.refresh()
+    expect(live.snapshot().filter(v => v !== null)).toHaveLength(8)
+    const late = start()
+    const loss = start()
+    loss(undefined, time())
+    expect(live.snapshot()).toEqual([])
+    expect(loss(pose, time())).toBeUndefined()
+    for (const step of [-1, 1, 0, 0]) {
+      advance(step)
+      expect(start()(pose, time())).toBeUndefined()
+    }
+    advance()
+    const fresh = start()(pose, time())!
+    expect(fresh.observations).toHaveLength(8)
+    expect(late(kind === 'valid' ? pose : undefined, time())).toBeUndefined()
+    expect(fresh.isCurrent()).toBe(true)
+    sample(3)
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(8).fill(null))
+    sample()
+    live.refresh()
+    expect(live.snapshot().filter(v => v !== null)).toHaveLength(8)
+  })
+
+  it.each(['assessment', 'camera'])('extends repeated loss until a new %s boundary', kind => {
+    const { live, time, advance, pose } = harness()
+    for (let i = 0; i < 3; i++) {
+      advance()
+      live.begin(640, 480)!(undefined, time())
+      expect(live.begin(640, 480)!(pose, time())).toBeUndefined()
+    }
+    if (kind === 'assessment') live.select('left-lateral')
+    else live.invalidate()
+    expect(live.begin(640, 480)!(pose, time())?.isCurrent()).toBe(true)
+  })
+
   it.each([
     ['posture-anterior', 'anterior', 8],
     ['posture-posterior', 'posterior', 8],
@@ -222,7 +262,7 @@ describe('Standing inference lifecycle', () => {
     expect(replacement.filter(v => v !== null)).toHaveLength(8)
     const different = fixture()
     different.landmarks[11].y = .1
-    original(kind === 'valid' ? different : undefined, time())
+    expect(original(kind === 'valid' ? different : undefined, time())).toBeUndefined()
     live.refresh()
     expect(live.snapshot()).toBe(replacement)
   })
@@ -267,5 +307,58 @@ describe('Standing inference lifecycle', () => {
     expect(live.snapshot()).toContainEqual(expect.closeTo(-21.8, 1))
     expect(live.begin(0, 480)).toBeUndefined()
     expect(live.snapshot()).toEqual([])
+  })
+
+  it('returns warm-up geometry and the current angle independently of a different median', () => {
+    const { live, sample, advance, time, pose } = harness()
+    const next = () => {
+      advance()
+      return live.begin(640, 480)!(pose, time())!
+    }
+    const first = next()
+    expect(first.observations.find(o => o.proxy === 'hip-shoulder')?.value).toBeCloseTo(-28.07, 2)
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    sample(4)
+    pose.landmarks[11].x = .4
+    const fresh = next()
+    expect(first.isCurrent()).toBe(false)
+    expect(fresh.isCurrent()).toBe(true)
+    expect(fresh.observations.find(o => o.proxy === 'hip-shoulder')?.value).toBeCloseTo(28.07, 2)
+    live.refresh()
+    expect(live.snapshot()).toContainEqual(expect.closeTo(-28.07, 2))
+  })
+
+  it('withdraws tied channel failures from drawing until a strictly newer valid frame', () => {
+    const { live, sample, time, pose, advance } = harness()
+    sample()
+    const ankle = () => live.begin(640, 480)!(pose, time())?.observations.some(o =>
+      o.proxy === 'knee-ankle-foot-index' && o.availability === 'available')
+    pose.landmarks[31].visibility = 0
+    expect(ankle()).toBe(false)
+    pose.landmarks[31].visibility = 1
+    expect(ankle()).toBe(false)
+    advance()
+    expect(ankle()).toBe(true)
+  })
+
+  it('expires cached geometry on redraw and notifies even before the first median publication', () => {
+    const { live, pose, time, advance } = harness()
+    const clear = vi.fn()
+    const detach = live.onInvalidate(clear)
+    const warm = live.begin(640, 480)!(pose, time())!
+    clear.mockClear()
+    advance(2001)
+    expect(warm.isCurrent()).toBe(false)
+    live.refresh()
+    expect(clear).toHaveBeenCalledOnce()
+    const current = live.begin(640, 480)!(pose, time())!
+    clear.mockClear()
+    live.begin(640, 480)!(undefined, time())
+    expect(current.isCurrent()).toBe(false)
+    expect(clear).toHaveBeenCalledOnce()
+    detach()
+    live.invalidate()
+    expect(clear).toHaveBeenCalledOnce()
   })
 })

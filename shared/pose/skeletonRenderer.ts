@@ -7,6 +7,7 @@ import { getPostureLandmarks, measurePostureDeviations } from './postureDeviatio
 import type { PostureDeviation } from './postureDeviation'
 import { getVisualizationPolicy } from './postureVisualization'
 import type { VisualizationMode, VisualizationView } from './postureVisualization'
+import { standingDrawings, type StandingDrawing, type StandingFrame } from './standingVisualization'
 
 type Landmarks = readonly (Readonly<NormalizedLandmark> | undefined)[]
 type ImagePoint = Pick<NormalizedLandmark, 'x' | 'y'>
@@ -20,6 +21,7 @@ const deviationLabels = {
   trunk: 'Trunk inclination',
 } as const
 const angleColor = '#ff795e'
+const standingColor = '#39e2ed'
 
 interface SkeletonOptions {
   // Provisional drawing filter only. This value has no clinical validation.
@@ -185,6 +187,7 @@ function drawAngleLabels(
   deviations: DeviationAnnotation[],
   width: number,
   height: number,
+  standing?: { origin: ImagePoint; labels: { point: ImagePoint; text: string }[] },
 ) {
   const padding = 4
   const gap = 6
@@ -218,12 +221,19 @@ function drawAngleLabels(
       if (!box) return
 
       context.fillStyle = 'rgba(18, 12, 12, 0.92)'
-      context.fillRect(box.x, box.y, box.width, box.height)
-      context.fillStyle = angleColor
-      context.fillText(text, box.x + padding, box.y + labelHeight / 2)
+      const x = box.x + (standing?.origin.x ?? 0)
+      const y = box.y + (standing?.origin.y ?? 0)
+      context.fillRect(x, y, box.width, box.height)
+      context.fillStyle = standing ? standingColor : angleColor
+      context.fillText(text, x + padding, y + labelHeight / 2)
       placed.push(box)
     }
 
+    if (standing) {
+      for (const { point, text } of standing.labels) {
+        drawLabel({ x: point.x - standing.origin.x, y: point.y - standing.origin.y }, text, false)
+      }
+    }
     if (measurements) {
       measuredJoints.forEach(({ key }, index) => {
         if (!visibleJoints.includes(key)) return
@@ -244,6 +254,66 @@ function drawAngleLabels(
 type Policy = ReturnType<typeof getVisualizationPolicy>
 type Line = [ImagePoint, ImagePoint]
 
+function drawStanding(context: CanvasRenderingContext2D, drawings: StandingDrawing[],
+  project: (point: ImagePoint) => ImagePoint, rect: LabelBox, mirrored: boolean) {
+  if (!drawings.length) return
+  const labels = []
+  const maxRadius = Math.min(rect.width, rect.height) * .08
+  for (const drawing of drawings) {
+    const { reference, degrees } = drawing
+    const vertex = project(drawing.vertex)
+    const { x, y } = vertex
+    const end = project(drawing.end)
+    const dx = end.x - x
+    const dy = end.y - y
+    const length = Math.hypot(dx, dy)
+    const proximal = drawing.proximal && project(drawing.proximal)
+    let rx = 0
+    let ry = -1
+    let extent = length
+    if (reference === 'horizontal') {
+      rx = dx === 0 ? (mirrored ? -1 : 1) : Math.sign(dx)
+      ry = 0
+    } else if (proximal) {
+      // At the knee continue hip -> knee. At the ankle point back to the knee.
+      const direction = reference === 'continuation' ? -1 : 1
+      rx = (proximal.x - x) * direction
+      ry = (proximal.y - y) * direction
+      if (reference === 'included') extent = Math.hypot(rx, ry)
+    }
+    const start = Math.atan2(ry, rx)
+    const radius = Math.min(maxRadius, .38 * length, .38 * extent)
+    context.strokeStyle = '#ced5df'
+    context.lineWidth = 1.5
+    context.setLineDash([5, 4])
+    context.beginPath()
+    context.moveTo(x, y)
+    context.lineTo(x + Math.cos(start) * extent, y + Math.sin(start) * extent)
+    context.stroke()
+    context.setLineDash([])
+    context.strokeStyle = standingColor
+    context.lineWidth = 2
+    context.beginPath()
+    if (proximal && reference === 'continuation') {
+      context.moveTo(proximal.x, proximal.y)
+      context.lineTo(x, y)
+    } else context.moveTo(x, y)
+    context.lineTo(end.x, end.y)
+    if (degrees !== 0 && radius >= 3) {
+      // The projected rays select the drawing direction only. The observation
+      // owns the magnitude and the displayed sign, even on a mirrored canvas.
+      const cross = rx * dy - ry * dx
+      const reverse = Math.abs(degrees) === 180 ? mirrored : cross < 0
+      const sweep = Math.abs(degrees) * Math.PI / 180
+      context.moveTo(x + radius * Math.cos(start), y + radius * Math.sin(start))
+      context.arc(x, y, radius, start, start + (reverse ? -sweep : sweep), reverse)
+    }
+    context.stroke()
+    labels.push({ point: vertex, text: drawing.label + ' ' + degrees.toFixed(1) + '°' })
+  }
+  drawAngleLabels(context, [], undefined, [], [], rect.width, rect.height, { origin: rect, labels })
+}
+
 function drawStaticPosture(
   context: CanvasRenderingContext2D,
   landmarks: Landmarks,
@@ -258,6 +328,7 @@ function drawStaticPosture(
   threshold: number,
   video: HTMLVideoElement,
   annotationViewport?: { width: number; height: number },
+  cleanStanding = false,
 ) {
   const purple = '#A855F7'
   const guides: Line[] = []
@@ -267,7 +338,7 @@ function drawStaticPosture(
   const valid = landmarks.map((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
     p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 &&
     p.visibility >= threshold && p.visibility <= 1 ? p : undefined)
-  if (bodyGuide && references && visible.length) {
+  if (!cleanStanding && bodyGuide && references && visible.length) {
     const head = skeleton.bilateral && valid[7] && valid[8] ? midpoint(valid[7], valid[8]) : valid[skeleton.markers[0]]
     const shoulder = skeleton.bilateral && valid[11] && valid[12]
       ? midpoint(valid[11], valid[12]) : valid[skeleton.bilateral ? 11 : skeleton.markers[1]]
@@ -287,10 +358,21 @@ function drawStaticPosture(
     if (head) base.push([project(head.head), project(head.shoulders)])
   }
 
-  // Draw enabled deviation highlights over the pose connections, even at zero tilt.
-  const geometry = measurePostureDeviations(getPostureLandmarks(valid), video.videoWidth, video.videoHeight)
+  // In execution, torso links belong to the skeleton. Never derive guides
+  // or labels from the separate legacy preview calculations here.
+  if (cleanStanding && !allLandmarksVisible) {
+    const links = skeleton.bilateral ? [[11, 12], [23, 24], [11, 23], [12, 24]]
+      : [[skeleton.markers[1], skeleton.markers[2]]]
+    for (const [a, b] of links) {
+      const from = valid[a]
+      const to = valid[b]
+      if (from && to) base.push([project(from), project(to)])
+    }
+  }
+  const geometry = cleanStanding ? undefined :
+    measurePostureDeviations(getPostureLandmarks(valid), video.videoWidth, video.videoHeight)
   for (const key of ['shoulder', 'hip', 'trunk'] as const) {
-    const segment = geometry[key]
+    const segment = geometry?.[key]
     if (!segment || (!skeleton.bilateral && key !== 'trunk')) continue
     const start = project(segment.start)
     const end = project(segment.end)
@@ -357,6 +439,8 @@ export function createSkeletonRenderer(
   let landmarks: Landmarks | undefined
   let measurements: JointMeasurements | undefined
   let measurementMethod: MeasurementMethod | undefined
+  let selection: readonly string[] | undefined
+  let standingFrame: StandingFrame | undefined
   let mirrored = initiallyMirrored
   let staticSkeletonVisible = true
   let allLandmarksVisible = false
@@ -386,6 +470,11 @@ export function createSkeletonRenderer(
       context.setTransform(1, 0, 0, 1, 0, 0)
       context.clearRect(0, 0, pixelWidth, pixelHeight)
 
+      if (standingFrame && (!standingFrame.isCurrent() || standingFrame.size.width !== video.videoWidth ||
+          standingFrame.size.height !== video.videoHeight)) {
+        standingFrame = undefined
+        landmarks = undefined
+      }
       const rect = containedVideoRect(width, height, video.videoWidth, video.videoHeight)
       if (!landmarks?.length || !rect || !pixelWidth || !pixelHeight) return
 
@@ -432,7 +521,10 @@ export function createSkeletonRenderer(
         if (visualization.skeleton) {
           drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
             staticSkeletonVisible, allLandmarksVisible, referenceLinesVisible, deviationLinesVisible, bodyGuide,
-            visibilityThreshold, video, staticAngleLabels ? { width, height } : undefined)
+            visibilityThreshold, video, staticAngleLabels ? { width, height } : undefined, selection !== undefined)
+          if (selection?.length && standingFrame) {
+            drawStanding(context, standingDrawings(standingFrame, landmarks, selection), project, rect, mirrored)
+          }
           return
         }
 
@@ -488,6 +580,7 @@ export function createSkeletonRenderer(
     } catch {
       // Hide any partial drawing and leave detection and model cleanup running.
       failed = true
+      standingFrame = undefined
       landmarks = undefined
       measurements = undefined
       context = undefined
@@ -495,9 +588,13 @@ export function createSkeletonRenderer(
     }
   }
 
-  function render(nextLandmarks?: Landmarks, nextMeasurements?: JointMeasurements, nextMethod?: MeasurementMethod) {
+  function render(nextLandmarks?: Landmarks, nextMeasurements?: JointMeasurements, nextMethod?: MeasurementMethod,
+    frame?: StandingFrame) {
     if (disposed || failed) return
-    landmarks = nextLandmarks
+    // Redraws must use the same coordinates and values even if inference reuses its buffers.
+    standingFrame = frame && { ...frame, size: { ...frame.size },
+      observations: frame.observations.map(value => ({ ...value })) }
+    landmarks = frame ? nextLandmarks?.map(point => point && { ...point }) : nextLandmarks
     measurements = nextMeasurements
     measurementMethod = nextMethod
     redraw()
@@ -530,10 +627,20 @@ export function createSkeletonRenderer(
 
   return {
     render,
+    setStandingSelection(next?: readonly string[]) {
+      if (selection === next) return
+      selection = next
+      if (!next && standingFrame) return render()
+      redraw()
+    },
+    clearStandingFrame() {
+      if (standingFrame) render()
+    },
     setVisualization(mode: VisualizationMode, view: VisualizationView) {
       const next = getVisualizationPolicy(mode, view)
       if (next === visualization) return
       visualization = next
+      if (standingFrame) return render()
       redraw()
     },
     setReferenceLinesVisible(visible: boolean) {

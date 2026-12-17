@@ -13,7 +13,7 @@ const loadingPose = { message: 'Loading local pose model' }
 
 export default function CameraPreview({
   mode, view, preferences, enabled, authorizeStart, help, onCompare, onCameraState, onPoseStatus, onFrame, viewLabel,
-  lockModel = false, staticAngleLabels = false, standingLive,
+  lockModel = false, staticAngleLabels = false, standingLive, selectedAngles,
 }:
   PosePreviewOptions & {
     enabled: boolean; authorizeStart?: (signal: AbortSignal) => Promise<boolean>; help?: string
@@ -30,7 +30,7 @@ export default function CameraPreview({
   const canvas = useRef<HTMLCanvasElement>(null)
   const capture = useRef<ReturnType<typeof createCameraCapture> | undefined>(undefined)
   const preview = useRef<ReturnType<typeof startPosePreview> | undefined>(undefined)
-  const options = useRef({ mode, view, preferences })
+  const options = useRef({ mode, view, preferences, selectedAngles })
   const [camera, setCamera] = useState<CameraState>({ status: 'off' })
   const [model, setModel] = useState(defaultPoseModel)
   const [poseStatus, setPoseStatus] = useState<PosePreviewStatus>(loadingPose)
@@ -59,9 +59,9 @@ export default function CameraPreview({
   }, [])
 
   useLayoutEffect(() => {
-    options.current = { mode, view, preferences }
+    options.current = { mode, view, preferences, selectedAngles }
     preview.current?.configure(options.current)
-  }, [mode, view, preferences])
+  }, [mode, view, preferences, selectedAngles])
 
   useEffect(() => {
     const source = video.current
@@ -106,12 +106,17 @@ export default function CameraPreview({
       if (capture.current === current) setAuthorizing(false)
     }
   }
+  const standingExecution = mode === 'standing' && !!standingLive
+  const caption = viewLabel ?? `${views[view]} view`
   return <section className="camera-area" aria-label="Camera preview">
+    {standingExecution && <div className="standing-camera-caption">
+      {caption}{live && !!selectedAngles?.length && ' · Current frame'}
+    </div>}
     <div className="camera-surface">
       <video ref={video} className={preferences.mirror ? 'camera-mirrored' : undefined} aria-label="Local camera feed"
         hidden={!live} muted autoPlay playsInline />
       <canvas ref={canvas} hidden={!live} aria-hidden="true" />
-      <span>{viewLabel ?? `${views[view]} view`}</span>
+      {!standingExecution && <span>{caption}</span>}
       {!live && <>
         <svg width="36" height="36" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -130,6 +135,7 @@ export default function CameraPreview({
       <label className="pose-model-control">
         Pose model
         <select name="poseModel" value={model} disabled={!enabled || lockModel} onChange={event => {
+          standingLive?.invalidate()
           setPoseStatus(loadingPose)
           setModel(event.currentTarget.value as PoseModel)
         }}>

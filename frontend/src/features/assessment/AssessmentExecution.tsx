@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createStandingLive, liveSettings, standingView, type StandingLive } from './standingLive'
-import { standingDisplayCatalogue, type StandingView } from '../../../../shared/standing/observations'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { createStandingLive, liveSettings, standingView } from './standingLive'
+import StandingMeasurementPanel from './StandingMeasurementPanel'
+import { standingSelection } from './standingSelection'
 import { Link, useNavigate } from 'react-router'
 import { assessments, staticPosture, type AssessmentStep, type SelfAssessmentConfig } from '../self-assessment/selfAssessment'
 import {
@@ -24,7 +25,6 @@ type Phase = 'positioning' | 'countdown' | 'performing' | 'step-summary' | 'revi
 
 const initialPoseStatus: PosePreviewStatus = { message: 'Camera not started' }
 const initialCameraState: CameraState = { status: 'off' }
-const postureGuides = { ...initialState.preferences, reference: true, deviation: true }
 const CAPTURE_RECHECK_MS = 10_000
 
 export default function AssessmentExecution({
@@ -65,6 +65,7 @@ export default function AssessmentExecution({
   const lastAngles = useRef<PreviewAngles>({})
   const liveView = useRef<View | undefined>(undefined)
   const [live] = useState(() => createStandingLive())
+  const [selectedAngles, dispatchAngles] = useReducer(standingSelection, [])
   const [showLandmarks, setShowLandmarks] = useState(false)
   const completionStarted = useRef(false)
   const [completionSaveFailed, setCompletionSaveFailed] = useState(false)
@@ -100,8 +101,13 @@ export default function AssessmentExecution({
       live.select()
     }
   }, [live, activeView, index, phase, currentResult?.attempts, camera, capture?.id, execution?.id])
-  const previewPreferences = useMemo(() => ({ ...(view ? postureGuides : initialState.preferences), landmarks: showLandmarks }),
-    [view, showLandmarks])
+  // Temporary interruptions invalidate frames, not the clinician's choices.
+  const finished = phase === 'step-summary' || phase === 'review' || ending || accessLost
+  useLayoutEffect(() => {
+    dispatchAngles({ type: 'clear' })
+  }, [camera, measurementView, index, currentResult?.attempts, capture?.id, execution?.id, finished])
+  const previewPreferences = useMemo(() => ({ ...initialState.preferences, landmarks: showLandmarks }),
+    [showLandmarks])
   const ready = cameraLive && personDetected && foreground && !accessLost && !ending
   const reviewing = phase === 'review'
   const csrf = clinical?.csrf
@@ -570,7 +576,8 @@ export default function AssessmentExecution({
           {!accessLost && !ending ? <CameraPreview mode={cervical ? 'landmarks' : view ? 'standing' : 'general'} view={view ?? 'front'}
             preferences={previewPreferences} enabled lockModel={phase !== 'positioning'}
             authorizeStart={authorizeCamera} onCameraState={handleCameraState} onPoseStatus={setPoseStatus} standingLive={live}
-            onFrame={handleFrame} staticAngleLabels viewLabel={view ? undefined : 'Live posture preview'}
+            onFrame={handleFrame} staticAngleLabels selectedAngles={selectedAngles}
+            viewLabel={view ? undefined : 'Live posture preview'}
             help="Video and raw landmarks stay in this browser." /> :
             <div className="camera-surface"><h2>Camera stopped</h2></div>}
 
@@ -582,7 +589,8 @@ export default function AssessmentExecution({
                 Show landmarks
               </label>
             </div>
-            {measurementView ? <StandingReadout live={live} view={measurementView} />
+            {measurementView ? <StandingMeasurementPanel live={live} view={measurementView}
+              selected={selectedAngles} dispatch={dispatchAngles} disabled={finished || busy} />
               : <PreviewMeasurements assessmentId={currentStep.assessment_id} />}
           </div>}
 
@@ -734,23 +742,6 @@ export default function AssessmentExecution({
 
 function assessmentName(step: AssessmentStep) {
   return assessments.get(step.assessment_id)?.name ?? step.assessment_id
-}
-
-function StandingReadout({ live, view }: { live: StandingLive; view: StandingView }) {
-  const values = useSyncExternalStore(live.subscribe, live.snapshot)
-  const rows = useMemo(() => standingDisplayCatalogue(view), [view])
-  return <>
-    <p>Unvalidated image-plane geometric proxies · rolling median</p>
-    <ul className="standing-live-values" aria-label="Live Standing angles">
-      {rows.map(({ observationId, label, side }, i) => {
-        const value = values[i]
-        return <li key={observationId + side}>
-          <span>{label}{side === 'bilateral' ? '' : ' · ' + side}</span>
-          <strong>{value == null ? 'Unavailable' : value.toFixed(1) + '°'}</strong>
-        </li>
-      })}
-    </ul>
-  </>
 }
 
 function PreviewMeasurements({ assessmentId, angles = {} }: {

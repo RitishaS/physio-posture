@@ -3,6 +3,8 @@ import type { NormalizedLandmark, PoseLandmarkerResult } from '@mediapipe/tasks-
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPoseDetection } from '../../shared/pose/poseDetection'
 import { createSkeletonRenderer } from '../../shared/pose/skeletonRenderer'
+import { channelKey } from '../../shared/pose/standingVisualization'
+import { standingDisplayCatalogue, measureStandingObservations, type StandingView } from '../../shared/standing/observations'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -79,6 +81,221 @@ function rays(start: number, end: number, length = 50) {
   }
   return [endpoint(start), landmark(0.5, 0.5), endpoint(end)] as const
 }
+
+describe('Selected Standing angles', () => {
+  function scene(view: StandingView = 'left-lateral') {
+    const env = setup()
+    const renderer = env.create({ staticAngleLabels: true, bodyGuide: true })
+    renderer.setVisualization('standing', view === 'anterior' ? 'front' : 'left_side')
+    renderer.setReferenceLinesVisible(true)
+    renderer.setDeviationLinesVisible(true)
+    renderer.setStandingSelection([])
+    const p = Array.from({ length: 33 }, () => landmark(.5, .5))
+    p[7] = landmark(.25, .1)
+    p[11] = landmark(.25, .25)
+    p[12] = landmark(.75, .5)
+    p[23] = landmark(.5, .5)
+    p[24] = landmark(.75, .5)
+    p[25] = landmark(.5, .75)
+    p[27] = landmark(.625, .875)
+    p[31] = landmark(.75, .875)
+    const rows = standingDisplayCatalogue(view)
+    const select = (...proxies: string[]) => renderer.setStandingSelection(
+      rows.filter(row => proxies.includes(row.proxy)).map(channelKey))
+    let valid = true
+    function render() {
+      const size = { width: env.video.videoWidth, height: env.video.videoHeight }
+      const observations = measureStandingObservations(view, size, p)
+      renderer.render(p, undefined, undefined, { size, view, observations, isCurrent: () => valid })
+      return observations
+    }
+    const arcs = () => env.context.arc.mock.calls.filter(call => call.length === 6)
+    return { ...env, renderer, p, select, render, arcs, expire: () => { valid = false } }
+  }
+
+  it('keeps the accepted skeleton, rays and values detached until the next frame', () => {
+    const control = scene('anterior')
+    const actual = scene('anterior')
+    control.render()
+    const values = actual.render()
+    Object.assign(actual.p[12], { y: .1, visibility: 0 })
+    Object.assign(values.find(row => row.proxy === 'shoulder')!, { value: 99 })
+    for (const step of ['selection', 'mirror', 'resize', 'DPR']) {
+      vi.clearAllMocks()
+      for (const s of [control, actual]) {
+        if (step === 'selection') s.select('shoulder', 'hip')
+        if (step === 'mirror') s.renderer.setMirrored(true)
+        if (step === 'resize') {
+          s.size.width = 400
+          s.resize()
+        }
+        if (step === 'DPR') {
+          s.browser.devicePixelRatio = 2
+          s.queries[0].dispatchEvent(new Event('change'))
+        }
+      }
+      expect(actual.context.fillText.mock.calls[0][0]).toBe('Shoulders 20.6°')
+      for (const key of ['moveTo', 'lineTo', 'arc', 'fillText'] as const) {
+        expect(actual.context[key].mock.calls).toEqual(control.context[key].mock.calls)
+      }
+    }
+    vi.clearAllMocks()
+    actual.render()
+    expect(actual.context.fillText.mock.calls.map(c => c[0])).toEqual(['Hips 0.0°'])
+    actual.renderer.clearStandingFrame()
+    vi.clearAllMocks()
+    actual.resize()
+    expect(actual.context.arc).not.toHaveBeenCalled()
+    expect(actual.context.fillText).not.toHaveBeenCalled()
+  })
+
+  const boundaries = [
+    [11, .8, .3, .2, .55, 'Shoulders 17.4°'],
+    [11, .8, .55, .2, .3, 'Shoulders -17.4°'],
+    [11, .8, .3, .2, .3, 'Shoulders 0.0°'],
+    [11, .5, .2, .5, .8, 'Shoulders 90.0°'],
+    [23, .5, .1, .5001, .8, 'L Trunk 180.0°'],
+    [23, .5, .1, .4999, .8, 'L Trunk -180.0°'],
+    [23, .5, .1, .5, .8, 'L Trunk 180.0°'],
+    [25, .5, .5, .5001, .1, 'L Knee -180.0°'],
+    [25, .5, .5, .4999, .1, 'L Knee 180.0°'],
+    [25, .5, .5, .5, .9, 'L Knee 0.0°'],
+    [27, .5, .5, .5, .9, 'L Ankle 180.0°'],
+    [27, .5, .5, .5001, .9, 'L Ankle 180.0°'],
+    [27, .5, .5, .5, .2, 'L Ankle 0.0°'],
+    [27, .5, .5, .3, .5, 'L Ankle 90.0°'],
+  ] as const
+
+  describe.each([false, true])('boundary rays mirrored=%s', mirrored => {
+    it.each(boundaries)('joint %i from (%f,%f) to (%f,%f) renders %s', (index, ax, ay, bx, by, label) => {
+      const { p, select, renderer, render, context, arcs } = scene(index === 11 ? 'anterior' : 'left-lateral')
+      if (index === 25) p[23] = landmark(.5, .15)
+      if (index === 27) p[25] = landmark(.5, .15)
+      p[index] = landmark(ax, ay)
+      p[({ 11: 12, 23: 11, 25: 27, 27: 31 })[index]] = landmark(bx, by)
+      select(({ 11: 'shoulder', 23: 'hip-shoulder', 25: 'hip-knee-ankle', 27: 'knee-ankle-foot-index' })[index])
+      renderer.setMirrored(mirrored)
+      render()
+      const projectX = (x: number) => 40 + 240 * (mirrored ? 1-x : x)
+      const x = projectX(ax), y = ay*180
+      const [rx, ry] = context.lineTo.mock.calls.at(index === 25 ? -3 : -2)!
+      const [ex, ey] = context.lineTo.mock.calls.at(-1)!
+      expect(ex).toBeCloseTo(projectX(bx), 7)
+      expect(ey).toBeCloseTo(by*180, 7)
+      const length = Math.hypot(rx-x, ry-y)
+      expect((rx-x)/length).toBeCloseTo(index === 11 ? (bx < ax ? -1 : 1)*(mirrored ? -1 : 1) : 0, 7)
+      expect((ry-y)/length).toBeCloseTo(index === 11 ? 0 : index === 25 ? 1 : -1, 7)
+      expect(context.fillText.mock.calls[0][0]).toBe(label)
+      const degrees = Number(label.split(' ').at(-1)!.slice(0,-1))
+      if (!degrees) {
+        expect(arcs()).toHaveLength(0)
+        return
+      }
+      expect(arcs()).toHaveLength(1)
+      const [cx, cy, , start, end, reverse] = arcs()[0]
+      expect(cx).toBeCloseTo(x)
+      expect(cy).toBeCloseTo(y)
+      for (const [tx, ty, angle] of [[rx, ry, start], [ex, ey, end]]) {
+        const size = Math.hypot(tx-x, ty-y)
+        expect(Math.cos(angle)).toBeCloseTo((tx-x)/size, 7)
+        expect(Math.sin(angle)).toBeCloseTo((ty-y)/size, 7)
+      }
+      expect(reverse).toBe(end < start)
+      if (bx === ax && degrees === 180) expect(reverse).toBe(mirrored)
+      expect(Math.abs(Math.abs(end-start)*180/Math.PI - Math.abs(degrees))).toBeLessThan(.05)
+    })
+  })
+
+  it('suppresses legacy guides by default, updates selections and keeps a clean skeleton', () => {
+    const { render, context, select, arcs } = scene('anterior')
+    const colors: string[] = []
+    context.stroke.mockImplementation(() => { colors.push(context.strokeStyle) })
+    render()
+    expect(colors).toContain('#A855F7')
+    expect(colors).not.toContain('#22C55E')
+    expect(colors).not.toContain('#ff795e')
+    expect(context.fillText).not.toHaveBeenCalled()
+    select('shoulder', 'hip')
+    expect(arcs()).toHaveLength(1)
+    expect(context.fillText.mock.calls.map(c => c[0])).toEqual(['Shoulders 20.6°', 'Hips 0.0°'])
+    expect(context.setLineDash).toHaveBeenCalledWith([5, 4])
+    expect(context.lineTo).toHaveBeenCalledWith(220, 90)
+    expect(arcs()[0][3]).toBe(0)
+    expect(arcs()[0][4]).toBeCloseTo(Math.atan2(45, 120))
+    vi.clearAllMocks()
+    select()
+    expect(context.clearRect).toHaveBeenCalled()
+    expect(context.arc).toHaveBeenCalled()
+    expect(context.fillText).not.toHaveBeenCalled()
+    expect(arcs()).toHaveLength(0)
+  })
+
+  it.each([
+    ['hip-shoulder', 'L Trunk -53.1°', 160, 90, -Math.PI / 2, -Math.atan2(60, 45)],
+    ['hip-knee-ankle', 'L Knee -53.1°', 160, 135, Math.PI / 2, -Math.atan2(30, 22.5)],
+    ['knee-ankle-foot-index', 'L Ankle 143.1°', 190, 157.5, Math.atan2(-22.5, -30), -Math.atan2(-22.5, -30)],
+  ] as const)('draws the correct rays, sweep and mirrored sign for %s', (proxy, label, x, y, start, sweep) => {
+    const { renderer, context, render, select, arcs } = scene()
+    select(proxy)
+    render()
+    expect(arcs()).toHaveLength(1)
+    expect(arcs()[0].slice(0, 2)).toEqual([x, y])
+    expect(arcs()[0][3]).toBeCloseTo(start)
+    expect(arcs()[0][4] - arcs()[0][3]).toBeCloseTo(sweep)
+    expect(context.fillText.mock.calls[0][0]).toBe(label)
+    renderer.setMirrored(true)
+    expect(arcs()[1][0]).toBeCloseTo(320 - x)
+    expect(arcs()[1][4] - arcs()[1][3]).toBeCloseTo(-sweep)
+    expect(context.fillText.mock.calls[1][0]).toBe(label)
+  })
+
+  it('reprojects inside the letterbox and never resurrects expired or resized geometry', () => {
+    const { renderer, context, render, select, arcs, size, resize, browser, queries, expire, video } = scene()
+    select('hip-shoulder')
+    render()
+    size.height = 400
+    resize()
+    expect(context.rect).toHaveBeenLastCalledWith(0, 80, 320, 240)
+    expect(arcs().at(-1)?.slice(0, 2)).toEqual([160, 200])
+    browser.devicePixelRatio = 2
+    queries.at(-1)!.dispatchEvent(new Event('change'))
+    expect(context.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, 0, 0)
+    expect(arcs().at(-1)?.slice(0, 2)).toEqual([160, 200])
+    vi.clearAllMocks()
+    video.videoWidth = 480
+    resize()
+    video.videoWidth = 640
+    resize()
+    expect(arcs()).toHaveLength(0)
+    render()
+    expire()
+    vi.clearAllMocks()
+    resize()
+    renderer.setMirrored(true)
+    select('hip-knee-ankle')
+    expect(context.fillText).not.toHaveBeenCalled()
+  })
+
+  it('clears a failed channel, an invalidated frame and an empty pose without stale redraw', () => {
+    const { renderer, render, select, context, p, resize } = scene()
+    select('hip-shoulder', 'hip-knee-ankle')
+    render()
+    expect(context.fillText).toHaveBeenCalledTimes(2)
+    p[11].visibility = .6
+    vi.clearAllMocks()
+    render()
+    expect(context.fillText.mock.calls.map(c => c[0])).toEqual(['L Knee -53.1°'])
+    vi.clearAllMocks()
+    renderer.clearStandingFrame()
+    resize()
+    expect(context.fillText).not.toHaveBeenCalled()
+    render()
+    vi.clearAllMocks()
+    renderer.render()
+    resize()
+    expect(context.fillText).not.toHaveBeenCalled()
+  })
+})
 
 describe('Skeleton renderer', () => {
   const views = ['front', 'rear', 'left_side', 'right_side'] as const

@@ -1,4 +1,5 @@
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import type { StandingFrame } from '../../../../shared/pose/standingVisualization'
 import type { FrameSize } from '../../../../shared/standing/geometry'
 import {
   measureStandingObservations, standingDisplayCatalogue, type StandingView,
@@ -49,6 +50,7 @@ export function createStandingLive(settings = liveSettings, now = () => performa
   let frameId = 0
   let readings: readonly LiveReading[] = []
   const listeners = new Set<() => void>()
+  const clears = new Set<() => void>()
 
   function publish(next: readonly LiveReading[]) {
     if (next.length === readings.length && next.every((value, i) => value === readings[i])) return
@@ -56,9 +58,17 @@ export function createStandingLive(settings = liveSettings, now = () => performa
     listeners.forEach(listener => listener())
   }
 
-  function invalidate() {
+  let lossBoundary = -1
+
+  function discardSession() {
     session = undefined
+    clears.forEach(clear => clear())
     publish([])
+  }
+
+  function invalidate() {
+    lossBoundary = -1
+    discardSession()
   }
 
   function select(view?: StandingView) {
@@ -76,7 +86,7 @@ export function createStandingLive(settings = liveSettings, now = () => performa
     const timestampMs = now()
     if (!session || session.frameSize.width !== width || session.frameSize.height !== height ||
         (session.lastTime >= 0 && timestampMs > session.lastTime + settings.windowMs)) {
-      invalidate()
+      if (session) invalidate()
       const info = { sessionId: String(++sequence), frameSize: { width, height } }
       session = { ...info, engine: createStandingTemporalAggregator(settings, info), available: [], lastTime: -1 }
     }
@@ -85,13 +95,19 @@ export function createStandingLive(settings = liveSettings, now = () => performa
     const { view } = adapter
     const token = { frameId: ++frameId, timestampMs, generation: engine.generation, view, sessionId, frameSize }
     let consumed = false
-    return (pose: DetectedPose | undefined, completedAt: number) => {
+    return (pose: DetectedPose | undefined, completedAt: number): StandingFrame | undefined => {
       if (consumed || current !== session || token.generation !== engine.generation || token.frameId !== frameId) return
       consumed = true
       if (!Number.isFinite(timestampMs) || timestampMs < 0 || !Number.isFinite(completedAt) ||
           completedAt < timestampMs || timestampMs < current.lastTime) return
-      if (!pose?.landmarks.length && current.lastTime < 0) return
-      if (!pose?.landmarks.length || Math.max(now(), completedAt) > timestampMs + settings.windowMs) {
+      // Loss outlives the discarded aggregation session, even before the first sample.
+      if (timestampMs <= lossBoundary) return
+      if (!pose?.landmarks.length) {
+        lossBoundary = timestampMs
+        if (current.lastTime >= 0) discardSession()
+        return
+      }
+      if (Math.max(now(), completedAt) > timestampMs + settings.windowMs) {
         invalidate()
         return
       }
@@ -108,6 +124,14 @@ export function createStandingLive(settings = liveSettings, now = () => performa
       // Withdraw lost channels immediately, without publishing fresh values at camera FPS.
       if (readings.some((value, i) => value !== null && !current.available[i])) {
         publish(readings.map((value, i) => current.available[i] ? value : null))
+      }
+      // A tied frame may only draw channels that remained available across the tie.
+      return {
+        view, size: frameSize,
+        observations: tied ? observations.filter(o => adapter.rows.some((row, i) =>
+          current.available[i] && row.observationId === o.observationId && row.side === o.side)) : observations,
+        isCurrent: () => session === current && token.frameId === frameId &&
+          now() <= timestampMs + settings.windowMs,
       }
     }
   }
@@ -131,6 +155,10 @@ export function createStandingLive(settings = liveSettings, now = () => performa
 
   return {
     select, begin, invalidate, refresh,
+    onInvalidate(clear: () => void) {
+      clears.add(clear)
+      return () => { clears.delete(clear) }
+    },
     snapshot: () => readings,
     subscribe(listener: () => void) {
       listeners.add(listener)

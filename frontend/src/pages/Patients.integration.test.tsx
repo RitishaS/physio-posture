@@ -36,6 +36,16 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
     plugins: [{
       name: 'assessment-pose-test-fixture',
       enforce: 'pre',
+      transform(code, id) {
+        if (standingOnly && id.endsWith('/livePosePreview.ts')) {
+          // Exercise the real projection without adding an execution preference control.
+          return code.replace('configure(initialOptions)', `configure(initialOptions)
+            window.testMirror = enabled => {
+              video.classList.toggle('camera-mirrored', enabled)
+              renderer.setMirrored(enabled)
+            }`)
+        }
+      },
       resolveId(source, importer) {
         if (source === '@mediapipe/tasks-vision' && importer?.endsWith('/shared/pose/poseLandmarker.ts')) {
           return '\0assessment-pose-test-fixture'
@@ -55,6 +65,7 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
           export { FilesetResolver };
           export const PoseLandmarker = {
             async createFromOptions(...options) {
+              window.modelStarts = (window.modelStarts || 0) + 1
               const model = await MediaPipe.createFromOptions(...options);
               return {
                 detectForVideo(...frame) {
@@ -409,6 +420,30 @@ function clinicalControls(send: Awaited<ReturnType<typeof connect>>['send']) {
   }
   const installCamera = () => evaluate(`(() => {
     window.testTracks = [];
+    // Observe the actual application's canvas commands without saving pixels.
+    const ctx = document.querySelector('.camera-surface canvas').getContext('2d');
+    const clear = ctx.clearRect.bind(ctx);
+    const label = ctx.fillText.bind(ctx);
+    const box = ctx.fillRect.bind(ctx);
+    ctx.fillRect = (x,y,w,h) => {
+      window.labelBoxes.push({x,y,w,h});
+      box(x,y,w,h);
+    };
+    const arc = ctx.arc.bind(ctx);
+    ctx.clearRect = (...args) => {
+      window.angleLabels = [];
+      window.labelBoxes = [];
+      window.sweeps = [];
+      clear(...args);
+    };
+    ctx.fillText = (text, ...args) => {
+      window.angleLabels.push(text);
+      label(text, ...args);
+    };
+    ctx.arc = (...args) => {
+      if (args.length === 6) window.sweeps.push(args[4] - args[3]);
+      arc(...args);
+    };
     navigator.mediaDevices.getUserMedia = async () => {
       const source = document.createElement('canvas');
       window.syntheticSource = source; source.width = 320; source.height = 240;
@@ -464,13 +499,81 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
       ' && !' + panel + '.innerText.includes("Unavailable")')
     await clickText('Start Camera')
     await ready(8)
+    const checked = 'document.querySelectorAll(".standing-controls input:checked").length'
+    const toggle = (index: number) => evaluate('document.querySelectorAll(".standing-controls input")[' + index + '].click()')
+    const labels = (count: number) => waitFor('window.angleLabels.length === ' + count)
+    async function checkCaption(count: number) {
+      for (const width of [320, 360, 390, 768, 1440]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+        for (const mirror of [true, false]) {
+          await evaluate(`window.testMirror(${mirror}); window.layoutReady = false;
+            requestAnimationFrame(() => requestAnimationFrame(() => { window.layoutReady = true }))`)
+          await waitFor('window.layoutReady && window.angleLabels.length > 0')
+          const layout = await evaluate(`(() => {
+            const canvas = document.querySelector('.camera-surface canvas').getBoundingClientRect()
+            const caption = document.querySelector('.standing-camera-caption').getBoundingClientRect()
+            const video = document.querySelector('.camera-surface video')
+            const scale = Math.min(canvas.width/video.videoWidth, canvas.height/video.videoHeight)
+            const left = (canvas.width - video.videoWidth*scale)/2
+            const top = (canvas.height - video.videoHeight*scale)/2
+            const boxes = window.labelBoxes
+            return {
+              separate: caption.bottom <= canvas.top && caption.left >= 0 && caption.right <= innerWidth,
+              labels: boxes.length === window.angleLabels.length && boxes.length <= ${count},
+              inside: boxes.every(b => b.x >= left-.01 && b.y >= top-.01 &&
+                b.x+b.w <= canvas.width-left+.01 && b.y+b.h <= canvas.height-top+.01),
+              distinct: boxes.every((b,i) => boxes.slice(i+1).every(c =>
+                b.x+b.w <= c.x+.01 || c.x+c.w <= b.x+.01 || b.y+b.h <= c.y+.01 || c.y+c.h <= b.y+.01))
+            }
+          })()`)
+          expect(layout, `width ${width}, mirrored ${mirror}`).toEqual({
+            separate: true, labels: true, inside: true, distinct: true,
+          })
+        }
+      }
+      await send('Emulation.clearDeviceMetricsOverride')
+      await labels(count)
+    }
+    await text('Camera labels show the current frame')
+    expect(await evaluate(checked)).toBe(0)
+    expect(await evaluate('window.angleLabels')).toEqual([])
+    expect(await evaluate('window.sweeps')).toEqual([])
+    expect(await evaluate('Array.from(document.querySelectorAll(".standing-controls input")).every(n => n.labels[0].innerText.trim())')).toBe(true)
+    const starts = await evaluate('window.modelStarts')
+    await toggle(0)
+    await labels(1)
+    await text('Front view · Current frame')
+    expect(await evaluate('window.angleLabels')).toEqual(['Shoulders 0.0°'])
+    // A single new frame changes the arc and label while the median stays level.
+    await evaluate('window.standingFixture[11].y = .35; window.countHoldFrames = true; window.holdFrames = 3; window.stopAtFour = true')
+    await waitFor('window.freezeStandingVideo && window.sweeps.length === 1')
+    expect(await evaluate('window.angleLabels')).toEqual(['Shoulders -10.6°'])
+    expect(await evaluate('window.sweeps[0]')).toBeCloseTo(-Math.atan2(24, 128), 5)
+    expect(await evaluate(panel + '.querySelector("strong").textContent')).toBe('0.0°')
+    await evaluate('window.standingFixture[11].y = .25; window.freezeStandingVideo = window.stopAtFour = window.countHoldFrames = false')
+    await toggle(1)
+    await labels(2)
+    await toggle(0)
+    await waitFor('window.angleLabels.length === 1 && window.angleLabels[0] === "Hips 0.0°"')
+    await clickText('Select All')
+    await labels(8)
+    expect(await evaluate(checked)).toBe(8)
+    await checkCaption(8)
+    await clickText('Clear All')
+    await labels(0)
+    await ready(8)
+    expect(await evaluate('window.modelStarts')).toBe(starts)
+    await toggle(0)
+    await labels(1)
     await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false })
     expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
     await send('Emulation.clearDeviceMetricsOverride')
     if (hasLiteModel) {
       await fill('select[name="poseModel"]', 'lite')
       await waitFor(empty)
+      await labels(0)
       await ready(8)
+      await labels(1)
     }
     await evaluate('window.syntheticSource.width = 480')
     await waitFor('document.querySelector(".camera-surface video").videoWidth === 480')
@@ -479,19 +582,24 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
     await evaluate(`Object.defineProperty(document, 'hidden', {configurable:true, value:true});
       document.dispatchEvent(new Event('visibilitychange'))`)
     await waitFor(empty)
+    await labels(0)
     await evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
     await ready(8)
     await evaluate(`Object.defineProperty(window.testTracks[0], 'muted', {configurable:true, value:true});
       window.testTracks[0].dispatchEvent(new Event('mute'))`)
     await waitFor(empty)
+    await labels(0)
     await evaluate("delete window.testTracks[0].muted; window.testTracks[0].dispatchEvent(new Event('unmute'))")
     await ready(8)
     const loaded = modelRequests.length
+    const initialized = await evaluate('window.modelStarts')
+    await labels(1)
     await clickText('Start 3-second countdown')
     await visible('.execution-timer')
     await evaluate('window.holdFrames = 0; window.countHoldFrames = true')
     await waitFor('window.holdFrames >= 5')
     await ready(8)
+    await labels(1)
     const numbers = panel + '.querySelectorAll("strong")'
     expect(await evaluate('Array.from(' + numbers + ').filter(n => n.textContent.endsWith("°")).length')).toBe(8)
 
@@ -500,6 +608,12 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
       const reply = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(() => {
         const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === "${action}")
         if (!button || button.disabled) return false
+        // Count from Resume itself, including any video frame already queued for delivery.
+        if ("${action}" === "Resume") {
+          window.holdFrames = 0
+          window.stopAtFour = true
+          window.freezeStandingVideo = false
+        }
         button.click()
         return new Promise(resolve => requestAnimationFrame(() => {
           const values = ${numbers}
@@ -509,12 +623,13 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
       expect(reply.result.value).toBe(true)
     }
     await clickAndCheckCleared('Pause')
+    expect(await evaluate('window.angleLabels')).toEqual([])
+    expect(await evaluate(checked)).toBe(1)
     await text('Hold paused')
-    await evaluate('window.freezeStandingVideo = true')
     await clickAndCheckCleared('Resume')
     await text('Time remaining')
-    await evaluate('window.holdFrames = 0; window.stopAtFour = true; window.freezeStandingVideo = false')
     await waitFor('window.holdFrames === 4')
+    await labels(1)
     await delay(550)
     expect(await evaluate('window.holdFrames')).toBe(4)
     expect(await evaluate(empty)).toBe(true)
@@ -527,28 +642,44 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
     await waitFor(empty)
     await clickText('Retake this assessment')
     await ready(8)
+    expect(await evaluate(checked)).toBe(0)
+    await labels(0)
+    await clickText('Select All')
+    await labels(8)
     for (const [label, count] of [['Posterior', 8], ['Left', 5], ['Right', 5]] as const) {
       await clickText('Skip this assessment')
       await waitFor(empty)
       await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture ' + label + ' View"')
       await ready(count)
+      expect(await evaluate(checked)).toBe(0)
+      await labels(0)
+      await clickText('Select All')
+      await labels(count)
+      expect(await evaluate(checked)).toBe(count)
+      await checkCaption(count)
       if (count === 5) expect(await evaluate(panel + '.innerText')).toContain(label.toLowerCase())
     }
     expect(modelRequests.length).toBe(loaded)
+    expect(await evaluate('window.modelStarts')).toBe(initialized)
     expect(await evaluate('window.testTracks.length')).toBe(1)
     await clickText('Stop Camera')
     await waitFor('!' + panel)
     await clickText('Start Camera')
     await ready(5)
+    expect(await evaluate(checked)).toBe(0)
+    await labels(0)
     await evaluate("window.testTracks.at(-1).stop(); window.testTracks.at(-1).dispatchEvent(new Event('ended'))")
     await text('The camera disconnected')
     await waitFor('!' + panel)
     await clickText('Start Camera')
     await ready(5)
     cameraTest.revoked = true
+    await clickText('Select All')
+    await labels(5)
     revoke()
     await waitFor('document.body.innerText.includes("Camera access ended")', 600)
     await waitFor('!' + panel + ' && window.testTracks.at(-1).readyState === "ended"')
+    await labels(0)
     expect(failures).toEqual([])
   } finally {
     server.close()
@@ -996,19 +1127,25 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     const allAngles = panel + '.querySelectorAll("li").length === 5 && !' + panel + '.innerText.includes("Unavailable")'
     await text('Unvalidated image-plane geometric proxies')
     await waitFor(allAngles)
+    await clickText('Select All')
+    await waitFor('window.angleLabels.length === 5')
     const readings = await evaluate('Array.from(' + panel + '.querySelectorAll("strong"), n => n.textContent)')
     expect(readings).toEqual(expect.arrayContaining(['-20.9°', '0.0°', '90.0°']))
     await evaluate('window.standingFixture[31].visibility = 0')
     await waitFor(panel + '.innerText.includes("Unavailable")')
+    expect(await evaluate('window.angleLabels.length')).toBe(4)
+    expect(await evaluate('window.angleLabels.join()')).not.toContain('Ankle')
     expect(await evaluate(panel + '.innerText.match(/Unavailable/g).length')).toBe(1)
     await evaluate('window.standingFixture[31].visibility = 1')
     await waitFor(allAngles)
     await evaluate('window.beforeLoss = window.standingFixture; window.standingFixture = []')
     await waitFor('!' + panel + '.innerText.includes("°")')
+    expect(await evaluate('window.angleLabels')).toEqual([])
     await evaluate('window.standingFixture = window.beforeLoss')
     await waitFor(allAngles)
     await evaluate('window.freezeStandingVideo = true')
     await waitFor('!' + panel + '.innerText.includes("°")')
+    expect(await evaluate('window.angleLabels')).toEqual([])
     await evaluate('window.freezeStandingVideo = false')
     await waitFor(allAngles)
     expect(await evaluate('window.testTracks.length')).toBe(1)
@@ -1019,12 +1156,14 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Resume')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Cervical Flexion"')
     await text('Cervical ROM: Unavailable')
+    expect(await evaluate('window.angleLabels')).toEqual([])
     expect(await evaluate(panel)).toBeNull()
     expect(await evaluate('document.querySelector(".execution-live-readout .execution-measurements")')).toBeNull()
     expect(await evaluate('window.testTracks.length')).toBe(1)
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
     await clickText('Start 3-second countdown')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Chair Pose"')
+    expect(await evaluate('window.angleLabels')).toEqual([])
     expect(await evaluate(panel)).toBeNull()
     await text('No approved image or video has been added.')
     await text('Assessment review follows this pose.')
@@ -1055,7 +1194,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(postureResults[0].preview_angles).toEqual({})
     expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
     expect(Object.keys(postureResults[1].preview_angles)).toEqual(['trunk'])
-    expect(JSON.stringify(saved)).not.toMatch(/sharedObservationIds|standing-live|validSampleCount|ankle-included-angle/)
+    expect(JSON.stringify(saved)).not.toMatch(/sharedObservationIds|standing-live|validSampleCount|ankle-included-angle|selectedAngles|observations":\[|landmarks":/)
     expect(postureResults[2].preview_angles).toEqual({})
     expect(postureResults[3].preview_angles).toEqual({})
     expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({
