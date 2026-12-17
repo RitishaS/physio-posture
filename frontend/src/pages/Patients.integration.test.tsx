@@ -720,10 +720,33 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.add-patient')
     await visible('.sidebar-profile-avatar')
     await visible('.sidebar-profile-email')
-    expect(await evaluate('document.querySelector(".sidebar-profile-copy h2").textContent')).toBe('Physiotherapist Profile')
-    expect(await evaluate('document.querySelector(".sidebar-profile-email").textContent')).toBe('doctor@example.test')
-    expect(await evaluate('document.querySelector(".sidebar-profile-name").textContent')).toBe('Avery Taylor')
+    expect(await evaluate('document.querySelector(".sidebar-profile").getAttribute("aria-label")')).toBe('Physiotherapist profile')
+    expect(await evaluate('document.querySelector(".sidebar-profile-email").title')).toBe('doctor@example.test')
+    expect(await evaluate('document.querySelector(".sidebar-profile-name").title')).toBe('Avery Taylor')
     expect(await evaluate('document.querySelector(".sidebar-profile input, .sidebar-profile form")')).toBeNull()
+    for (const width of [320, 390, 900, 1440]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 850, deviceScaleFactor: 1, mobile: false })
+      expect(await evaluate(`(() => {
+        const card = document.querySelector('.sidebar-profile-card')
+        const name = card.querySelector('.sidebar-profile-name')
+        const email = card.querySelector('.sidebar-profile-email')
+        const button = card.querySelector('button')
+        const originalName = name.textContent
+        const originalEmail = email.textContent
+        name.textContent = 'Dr. Avery Taylor-Chandrasekhar'
+        email.textContent = 'doctor.with.a.long.address@physiotherapy.example.test'
+        const cardBounds = card.getBoundingClientRect()
+        const emailBounds = email.getBoundingClientRect()
+        const buttonBounds = button.getBoundingClientRect()
+        const compact = cardBounds.height < 68 && emailBounds.right <= buttonBounds.left &&
+          email.scrollWidth > email.clientWidth && getComputedStyle(email).textOverflow === 'ellipsis' &&
+          buttonBounds.right <= cardBounds.right && button.textContent.trim() === 'Sign Out'
+        name.textContent = originalName
+        email.textContent = originalEmail
+        return compact
+      })()`), `profile layout at ${width}px`).toBe(true)
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false })
     await visible('.metrics')
     expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), item => item.textContent)'))
       .toEqual(['1', '0', '0'])
