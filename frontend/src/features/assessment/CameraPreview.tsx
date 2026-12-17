@@ -5,6 +5,7 @@ import { createCameraCapture } from './cameraCapture'
 import type { CameraState } from './cameraCapture'
 import type { PosePreviewFrame, PosePreviewOptions, PosePreviewStatus, startPosePreview } from './livePosePreview'
 import type { StandingTrace } from './standingTrace'
+import type { StandingLive } from './standingLive'
 
 const cameraLabels = { off: 'Off', requesting: 'Requesting access', stopping: 'Waiting for the camera request to finish',
   live: 'Live', error: 'Unavailable' }
@@ -12,7 +13,7 @@ const loadingPose = { message: 'Loading local pose model' }
 
 export default function CameraPreview({
   mode, view, preferences, enabled, authorizeStart, help, onCompare, onCameraState, onPoseStatus, onFrame, viewLabel,
-  lockModel = false, staticAngleLabels = false,
+  lockModel = false, staticAngleLabels = false, standingLive,
 }:
   PosePreviewOptions & {
     enabled: boolean; authorizeStart?: (signal: AbortSignal) => Promise<boolean>; help?: string
@@ -20,6 +21,7 @@ export default function CameraPreview({
     onCameraState?: (state: CameraState) => void
     onPoseStatus?: (status: PosePreviewStatus) => void
     onFrame?: PosePreviewFrame
+    standingLive?: StandingLive
     viewLabel?: string
     lockModel?: boolean
     staticAngleLabels?: boolean
@@ -68,7 +70,7 @@ export default function CameraPreview({
     let active = true
     void import('./livePosePreview').then(({ startPosePreview }) => {
       if (active) preview.current = startPosePreview(source, overlay, camera.stream, model, setPoseStatus,
-        options.current, onFrame, staticAngleLabels)
+        options.current, onFrame, staticAngleLabels, standingLive)
     }).catch(() => {
       if (active) setPoseStatus({ message: 'Pose overlay unavailable. Reload the page and start the camera again.' })
     })
@@ -77,7 +79,7 @@ export default function CameraPreview({
       preview.current?.dispose()
       preview.current = undefined
     }
-  }, [camera, model, onFrame, staticAngleLabels])
+  }, [camera, model, onFrame, staticAngleLabels, standingLive])
 
   const live = camera.status === 'live'
   const diagnostics = live ? poseStatus.diagnostics : undefined

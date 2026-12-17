@@ -1,0 +1,271 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import { createStandingLive, liveSettings, standingAdapter, standingView } from './standingLive'
+
+function fixture(): DetectedPose {
+  const point = (x: number, y: number) => ({ x, y, z: 0, visibility: 1 })
+  const landmarks = Array.from({ length: 33 }, () => point(.5, .5))
+  for (const side of [0, 1]) {
+    const x = side ? .7 : .3
+    landmarks[7 + side] = point(x - .1, .1)
+    landmarks[11 + side] = point(x - .1, .25)
+    landmarks[23 + side] = point(x, .5)
+    landmarks[25 + side] = point(x, .7)
+    landmarks[27 + side] = point(x, .9)
+    landmarks[31 + side] = point(x + (side ? .1 : -.1), .9)
+  }
+  return { landmarks, worldLandmarks: undefined }
+}
+
+function harness(id = 'posture-left') {
+  let clock = 0
+  const live = createStandingLive(liveSettings, () => clock)
+  live.select(standingView(id))
+  const pose = fixture()
+  function sample(n = 1, width = 640, height = 480) {
+    for (let i = 0; i < n; i++) {
+      clock += 10
+      live.begin(width, height)?.(pose, clock)
+    }
+  }
+  return { live, pose, sample, advance: (ms = 10) => clock += ms, time: () => clock }
+}
+
+describe('Standing live adapter', () => {
+  it.each([
+    ['posture-anterior', 'anterior', 8],
+    ['posture-posterior', 'posterior', 8],
+    ['posture-left', 'left-lateral', 5],
+    ['posture-right', 'right-lateral', 5],
+  ] as const)('maps %s without duplicated physical channels', (id, view, count) => {
+    expect(standingView(id)).toBe(view)
+    const adapter = standingAdapter(view)
+    const observations = adapter.measure({ width: 640, height: 480 }, fixture())
+    expect(observations).toHaveLength(count)
+    expect(new Set(observations.map(o => o.proxy + o.side)).size).toBe(count)
+    for (const o of observations) {
+      expect(o).toMatchObject({ view, unit: 'deg', projection: 'image-plane', validationStatus: 'unvalidated' })
+      if (count === 5) expect(o.side).toBe(view.split('-')[0])
+    }
+    const { live, sample } = harness(id)
+    sample(5)
+    live.refresh()
+    const values = live.snapshot()
+    expect(values).toHaveLength(count)
+    expect(values).not.toContain(null)
+    expect(values).toContain(0)
+    expect(values[adapter.rows.findIndex(r => r.proxy === 'hip-shoulder')]).toBeCloseTo(-28.0725, 3)
+    if (count === 5) expect(values).toContain(90)
+  })
+
+  it.each(['cobra', 'chair', 'sitting-cervical-flexion', 'posture', 'posture-back', '', undefined])(
+    'does not open a measurement session for %s', id => {
+      const live = createStandingLive()
+      live.select(standingView(id))
+      expect(live.begin(640, 480)).toBeUndefined()
+      expect(live.snapshot()).toEqual([])
+    })
+
+  it('uses the original intrinsic aspect ratio and never changes the input', () => {
+    const pose = fixture()
+    const copy = structuredClone(pose)
+    const { measure } = standingAdapter('left-lateral')
+    const trunk = (width: number) => measure({ width, height: 480 }, pose).find(o => o.proxy === 'hip-shoulder')!
+    expect(trunk(480).value).toBeCloseTo(-21.8, 1)
+    expect(trunk(640).value).toBeCloseTo(-28.07, 2)
+    expect(pose).toEqual(copy)
+  })
+})
+
+describe('Standing inference lifecycle', () => {
+  it('publishes only a warmed median at refresh, suppresses identical snapshots and unsubscribes', () => {
+    const { live, sample, pose } = harness()
+    const render = vi.fn()
+    const stop = live.subscribe(render)
+    sample(4)
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    pose.landmarks[11].x = .8
+    sample()
+    expect(render).toHaveBeenCalledTimes(1)
+    live.refresh()
+    expect(live.snapshot()).toContainEqual(expect.closeTo(-28.07, 2))
+    live.refresh()
+    expect(render).toHaveBeenCalledTimes(2)
+    stop()
+    live.invalidate()
+    expect(render).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides dependent measurements immediately without blanking the other leg', () => {
+    const { live, sample, pose } = harness('posture-anterior')
+    sample(5)
+    live.refresh()
+    pose.landmarks[27].visibility = 0
+    sample()
+    const rows = standingAdapter('anterior').rows
+    expect(rows.filter((_, i) => live.snapshot()[i] === null).map(r => r.side)).toEqual(['left', 'left'])
+    live.refresh()
+    expect(live.snapshot().filter(v => v !== null)).toHaveLength(6)
+  })
+
+  it('requires five fresh samples after full loss and expires without any incoming frames', () => {
+    const { live, sample, advance, time } = harness()
+    sample(5)
+    live.refresh()
+    advance()
+    live.begin(640, 480)!(undefined, time())
+    expect(live.snapshot()).toEqual([])
+    sample(4)
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    sample()
+    live.refresh()
+    expect(live.snapshot()).toContain(90)
+    advance(2001)
+    live.refresh()
+    expect(live.snapshot()).toEqual([])
+  })
+
+  it('drops duplicate, superseded, stale and nonmonotonic completions', () => {
+    const { live, sample, advance, time, pose } = harness()
+    sample(3)
+    advance()
+    const older = live.begin(640, 480)!
+    advance()
+    const current = live.begin(640, 480)!
+    current(pose, time())
+    older(undefined, time())
+    current(undefined, time())
+    live.begin(640, 480)!(pose, time())
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    sample()
+    live.refresh()
+    expect(live.snapshot()).toContain(90)
+    advance()
+    const stale = live.begin(640, 480)!
+    stale(pose, advance(2001))
+    expect(live.snapshot()).toEqual([])
+  })
+
+  it('clears all eight readings on a new pose-loss frame with a tied timestamp', () => {
+    const { live, sample, time } = harness('posture-anterior')
+    sample(5)
+    live.refresh()
+    expect(live.snapshot().filter(v => v !== null)).toHaveLength(8)
+    live.begin(640, 480)!(undefined, time())
+    expect(live.snapshot()).toEqual([])
+    sample(4)
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(8).fill(null))
+    sample()
+    live.refresh()
+    expect(live.snapshot().filter(v => v !== null)).toHaveLength(8)
+  })
+
+  it('allows tied timestamps to withdraw only lost channels, never add or restore samples', () => {
+    const { live, sample, time, pose } = harness()
+    sample(4)
+    live.begin(640, 480)!(pose, time())
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    sample()
+    live.refresh()
+    const before = live.snapshot()
+    const ankle = standingAdapter('left-lateral').rows.findIndex(r => r.proxy === 'knee-ankle-foot-index')
+    expect(before[ankle]).toBe(90)
+    pose.landmarks[31].visibility = 0
+    live.begin(640, 480)!(pose, time())
+    const masked = before.map((v, i) => i === ankle ? null : v)
+    expect(live.snapshot()).toEqual(masked)
+    pose.landmarks[31].visibility = 1
+    live.begin(640, 480)!(pose, time())
+    live.refresh()
+    expect(live.snapshot()).toEqual(masked)
+    sample()
+    live.refresh()
+    expect(live.snapshot()).toEqual(before)
+  })
+
+  it('ignores older, superseded and consumed loss callbacks after a newer accepted frame', () => {
+    const { live, sample, advance, time, pose } = harness()
+    sample(4)
+    advance()
+    const old = live.begin(640, 480)!
+    advance()
+    const latest = live.begin(640, 480)!
+    latest(pose, time())
+    live.refresh()
+    const populated = live.snapshot()
+    expect(populated).toContain(90)
+    old(undefined, time())
+    latest(undefined, time())
+    advance(-1)
+    live.begin(640, 480)!(undefined, time())
+    expect(live.snapshot()).toBe(populated)
+  })
+
+  it.each(['valid', 'loss'])('rejects delayed %s from the original anterior session after A to B to A', kind => {
+    const { live, sample, time, pose } = harness('posture-anterior')
+    const original = live.begin(640, 480)!
+    live.select('posterior')
+    sample(5)
+    live.select('anterior')
+    // Distinct values make even one extra high sample shift the shoulder median.
+    for (const y of [.15, .2, .25, .3, .35]) {
+      pose.landmarks[11].y = y
+      sample()
+    }
+    live.refresh()
+    const replacement = live.snapshot()
+    expect(replacement.filter(v => v !== null)).toHaveLength(8)
+    const different = fixture()
+    different.landmarks[11].y = .1
+    original(kind === 'valid' ? different : undefined, time())
+    live.refresh()
+    expect(live.snapshot()).toBe(replacement)
+  })
+
+  it('rejects callbacks across view changes, repeated steps and teardown', () => {
+    const { live, sample, pose, time, advance } = harness()
+    for (const next of ['anterior', 'left-lateral', 'left-lateral', undefined] as const) {
+      sample(5)
+      live.refresh()
+      expect(live.snapshot().length).toBeGreaterThan(0)
+      advance()
+      const late = live.begin(640, 480)!
+      live.select(next)
+      late(pose, time())
+      live.refresh()
+      expect(live.snapshot()).toEqual([])
+    }
+    expect(live.begin(640, 480)).toBeUndefined()
+  })
+
+  it('invalidates captured work even if a new session uses identical dimensions and view', () => {
+    const { live, sample, pose, time } = harness()
+    const late = live.begin(640, 480)!
+    live.invalidate()
+    sample(4)
+    late(pose, time())
+    live.refresh()
+    expect(live.snapshot()).toEqual(Array(5).fill(null))
+    sample()
+    live.refresh()
+    expect(live.snapshot()).toContain(90)
+  })
+
+  it('clears immediately on resolution changes and invalid dimensions', () => {
+    const { live, sample } = harness()
+    sample(5)
+    live.refresh()
+    sample(1, 480)
+    expect(live.snapshot()).toEqual([])
+    sample(4, 480)
+    live.refresh()
+    expect(live.snapshot()).toContainEqual(expect.closeTo(-21.8, 1))
+    expect(live.begin(0, 480)).toBeUndefined()
+    expect(live.snapshot()).toEqual([])
+  })
+})

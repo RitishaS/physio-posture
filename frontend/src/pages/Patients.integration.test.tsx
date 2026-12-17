@@ -30,7 +30,7 @@ const hasLiteModel = existsSync(new URL(modelAsset('lite'), posePublic))
 const normalPoseDiagnostics = /^(Graph (successfully started running|finished closing successfully)\.|I\d{4} .* gl_context\.cc:\d+\] GL version: .+|W\d{4} .* gl_context\.cc:\d+\] OpenGL error checking is disabled|I\d{4} .* gl_context_webgl\.cc:\d+\] Successfully destroyed WebGL context with handle \d+|INFO: Created TensorFlow Lite XNNPACK delegate for CPU\.)$/
 
 // Serve an in-memory production build on a fresh origin so browser storage starts empty.
-async function serveDemo({ authenticated = true } = {}) {
+async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
   const output = await build({
     logLevel: 'silent', build: { write: false },
     plugins: [{
@@ -59,6 +59,10 @@ async function serveDemo({ authenticated = true } = {}) {
               return {
                 detectForVideo(...frame) {
                   if ('standingFixture' in window) {
+                    if (window.countHoldFrames && window.standingFixture?.length) {
+                      window.holdFrames++
+                      if (window.holdFrames === 4 && window.stopAtFour) window.freezeStandingVideo = true
+                    }
                     return window.standingFixture
                       ? { landmarks: [window.standingFixture], worldLandmarks: [] }
                       : { landmarks: [], worldLandmarks: [] };
@@ -87,13 +91,16 @@ async function serveDemo({ authenticated = true } = {}) {
   const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
   }]])
-  const executionSteps = [
+  const executionSteps = standingOnly ? ['anterior', 'posterior', 'left', 'right'].map((view, i) => ({
+    assessment_id: 'posture-' + view, sequence: i + 1, duration_seconds: i === 0 ? 15 : 3, flexibility_type: null,
+  })) : [
     { assessment_id: 'cobra', sequence: 1, duration_seconds: 2, flexibility_type: 'back-strength' },
     { assessment_id: 'posture-left', sequence: 2, duration_seconds: 1, flexibility_type: null },
     { assessment_id: 'sitting-cervical-flexion', sequence: 3, duration_seconds: 1, flexibility_type: 'cervical-flexibility' },
     { assessment_id: 'chair', sequence: 4, duration_seconds: 1, flexibility_type: null },
   ]
   const captures = new Map<string, { id: string; patient_id: string; image_permitted: boolean }>()
+  let revokeCapture = false
   const executions = new Map<string, Record<string, unknown>>()
   let reportPdf: Buffer | undefined
   function json(response: import('node:http').ServerResponse, value: unknown, status = 200) {
@@ -198,6 +205,7 @@ async function serveDemo({ authenticated = true } = {}) {
           captures.set(captureId, value)
           return json(response, value)
         }
+        if (request.method === 'GET' && revokeCapture) return json(response, {}, 403)
         if (request.method === 'GET' && captures.has(captureId)) return json(response, captures.get(captureId))
         if (request.method === 'DELETE') {
           captures.delete(captureId)
@@ -287,12 +295,13 @@ async function serveDemo({ authenticated = true } = {}) {
   return {
     origin: 'http://127.0.0.1:' + address.port, server, modelRequests, clinicianPassword,
     setReportPdf: (pdf: Buffer) => { reportPdf = pdf },
+    revoke: () => { revokeCapture = true },
     captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
 
 // Only connect to the new headless test profile, never an existing user browser.
-async function connect(profile: string, origin: string, failures: string[], cameraTest: { enabled: boolean }) {
+async function connect(profile: string, origin: string, failures: string[], cameraTest: { enabled: boolean; revoked?: boolean }) {
   const portFile = join(profile, 'DevToolsActivePort')
   let port = 0
   for (let i = 0; i < 200 && !port; i++) {
@@ -344,6 +353,8 @@ async function connect(profile: string, origin: string, failures: string[], came
       }
     }
     if (method === 'Network.responseReceived' && params.response.status >= 400 &&
+      !(cameraTest.revoked && params.response.status === 403 &&
+        params.response.url.startsWith(origin + '/api/clinician/standing/captures/')) &&
       !(params.response.status === 401 && (params.response.url === origin + '/api/clinician/session' ||
         params.response.url.startsWith(origin + '/api/clinician/assessment-reports/'))) &&
       !(cameraTest.enabled && params.response.status === 404 && (
@@ -364,7 +375,192 @@ async function connect(profile: string, origin: string, failures: string[], came
   return { socket, send }
 }
 
+
+function clinicalControls(send: Awaited<ReturnType<typeof connect>>['send']) {
+  async function evaluate(expression: string) {
+    const reply = await send('Runtime.evaluate', { expression, returnByValue: true })
+    if (reply.exceptionDetails) throw new Error('Browser assertion failed: ' + expression)
+    return reply.result.value
+  }
+  async function waitFor(expression: string, attempts = 400) {
+    for (let i = 0; i < attempts; i++) {
+      if (await evaluate(expression)) return
+      await delay(25)
+    }
+    throw new Error('Timed out waiting for ' + expression)
+  }
+  const visible = (selector: string) => waitFor(
+    'document.querySelector(' + JSON.stringify(selector) + ')?.getClientRects().length',
+  )
+  const clickText = (value: string) => evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('button, a'))
+      .find(item => item.textContent?.trim() === ${JSON.stringify(value)});
+    if (!button || button.getAttribute('disabled') !== null) throw new Error('Unavailable button: ' + ${JSON.stringify(value)});
+    button.click();
+    return true;
+  })()`)
+  const text = (value: string) => waitFor('document.body?.innerText.includes(' + JSON.stringify(value) + ')')
+  async function fill(selector: string, value: string) {
+    await evaluate(`(input => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })(document.querySelector(${JSON.stringify(selector)}))`)
+  }
+  const installCamera = () => evaluate(`(() => {
+    window.testTracks = [];
+    navigator.mediaDevices.getUserMedia = async () => {
+      const source = document.createElement('canvas');
+      window.syntheticSource = source; source.width = 320; source.height = 240;
+      const context = source.getContext('2d');
+      context.fillRect(0, 0, 320, 240);
+      const stream = source.captureStream(12);
+      const track = stream.getVideoTracks()[0];
+      window.testTracks.push(track);
+      const timer = setInterval(() => {
+        if (track.readyState !== 'live') { clearInterval(timer); return; }
+        if (window.freezeStandingVideo) return;
+        context.fillRect(0, 0, 320, 240);
+      }, 90);
+      return stream;
+    };
+  })()`)
+  return { evaluate, waitFor, visible, clickText, text, fill, installCamera }
+}
+
 describe('clinical browser workflows', { concurrent: false }, () => {
+it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views through camera and assessment transitions', async () => {
+  const { server, origin, modelRequests, revoke } = await serveDemo({ standingOnly: true })
+  const profile = mkdtempSync(join(tmpdir(), 'physio-standing-'))
+  const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+  const failures: string[] = []
+  const cameraTest = { enabled: true, revoked: false }
+  let connection: Awaited<ReturnType<typeof connect>> | undefined
+  try {
+    connection = await connect(profile, origin, failures, cameraTest)
+    const { send } = connection
+    for (const domain of ['Page', 'Runtime', 'Network', 'DOMStorage']) await send(domain + '.enable')
+    const { evaluate, waitFor, visible, clickText, text, fill, installCamera } = clinicalControls(send)
+    await send('Page.navigate', { url: origin + '/patients/c915e72d-4c79-4d86-b345-f9dfdd4f5c2a/assessment' })
+    await visible('#current-assessment-heading')
+    await installCamera()
+    await evaluate(`(() => {
+      const point = (x,y) => ({ x, y, z: 0, visibility: 1 })
+      const data = window.standingFixture = Array.from({length: 33}, () => point(.5,.5))
+      for (const side of [0, 1]) {
+        const x = side ? .7 : .3
+        data[7+side] = point(x,.1)
+        data[11+side] = point(x,.25)
+        data[23+side] = point(x,.5)
+        data[25+side] = point(x,.7)
+        data[27+side] = point(x,.9)
+        data[31+side] = point(x+.1,.9)
+      }
+    })()`)
+    const panel = 'document.querySelector(".standing-live-values")'
+    const empty = '!' + panel + '?.innerText.includes("°")'
+    const ready = (count: number) => waitFor(panel + '?.querySelectorAll("li").length === ' + count +
+      ' && !' + panel + '.innerText.includes("Unavailable")')
+    await clickText('Start Camera')
+    await ready(8)
+    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false })
+    expect(await evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBe(0)
+    await send('Emulation.clearDeviceMetricsOverride')
+    if (hasLiteModel) {
+      await fill('select[name="poseModel"]', 'lite')
+      await waitFor(empty)
+      await ready(8)
+    }
+    await evaluate('window.syntheticSource.width = 480')
+    await waitFor('document.querySelector(".camera-surface video").videoWidth === 480')
+    await waitFor(empty)
+    await ready(8)
+    await evaluate(`Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+      document.dispatchEvent(new Event('visibilitychange'))`)
+    await waitFor(empty)
+    await evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+    await ready(8)
+    await evaluate(`Object.defineProperty(window.testTracks[0], 'muted', {configurable:true, value:true});
+      window.testTracks[0].dispatchEvent(new Event('mute'))`)
+    await waitFor(empty)
+    await evaluate("delete window.testTracks[0].muted; window.testTracks[0].dispatchEvent(new Event('unmute'))")
+    await ready(8)
+    const loaded = modelRequests.length
+    await clickText('Start 3-second countdown')
+    await visible('.execution-timer')
+    await evaluate('window.holdFrames = 0; window.countHoldFrames = true')
+    await waitFor('window.holdFrames >= 5')
+    await ready(8)
+    const numbers = panel + '.querySelectorAll("strong")'
+    expect(await evaluate('Array.from(' + numbers + ').filter(n => n.textContent.endsWith("°")).length')).toBe(8)
+
+    // Check the first paint after each action, before another display refresh.
+    async function clickAndCheckCleared(action: string) {
+      const reply = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(() => {
+        const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === "${action}")
+        if (!button || button.disabled) return false
+        button.click()
+        return new Promise(resolve => requestAnimationFrame(() => {
+          const values = ${numbers}
+          resolve(values.length === 8 && Array.from(values).every(n => n.textContent === 'Unavailable'))
+        }))
+      })()` })
+      expect(reply.result.value).toBe(true)
+    }
+    await clickAndCheckCleared('Pause')
+    await text('Hold paused')
+    await evaluate('window.freezeStandingVideo = true')
+    await clickAndCheckCleared('Resume')
+    await text('Time remaining')
+    await evaluate('window.holdFrames = 0; window.stopAtFour = true; window.freezeStandingVideo = false')
+    await waitFor('window.holdFrames === 4')
+    await delay(550)
+    expect(await evaluate('window.holdFrames')).toBe(4)
+    expect(await evaluate(empty)).toBe(true)
+    await evaluate('window.stopAtFour = false; window.freezeStandingVideo = false')
+    await ready(8)
+    expect(await evaluate('window.holdFrames')).toBeGreaterThanOrEqual(5)
+    await evaluate('window.countHoldFrames = false')
+    await clickText('Skip this assessment')
+    await text('Assessment skipped')
+    await waitFor(empty)
+    await clickText('Retake this assessment')
+    await ready(8)
+    for (const [label, count] of [['Posterior', 8], ['Left', 5], ['Right', 5]] as const) {
+      await clickText('Skip this assessment')
+      await waitFor(empty)
+      await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture ' + label + ' View"')
+      await ready(count)
+      if (count === 5) expect(await evaluate(panel + '.innerText')).toContain(label.toLowerCase())
+    }
+    expect(modelRequests.length).toBe(loaded)
+    expect(await evaluate('window.testTracks.length')).toBe(1)
+    await clickText('Stop Camera')
+    await waitFor('!' + panel)
+    await clickText('Start Camera')
+    await ready(5)
+    await evaluate("window.testTracks.at(-1).stop(); window.testTracks.at(-1).dispatchEvent(new Event('ended'))")
+    await text('The camera disconnected')
+    await waitFor('!' + panel)
+    await clickText('Start Camera')
+    await ready(5)
+    cameraTest.revoked = true
+    revoke()
+    await waitFor('document.body.innerText.includes("Camera access ended")', 600)
+    await waitFor('!' + panel + ' && window.testTracks.at(-1).readyState === "ended"')
+    expect(failures).toEqual([])
+  } finally {
+    server.close()
+    if (connection) {
+      connection.socket.send(JSON.stringify({ id: 99999, method: 'Browser.close' }))
+      connection.socket.close()
+    } else child.kill()
+    if (child.exitCode == null) await Promise.race([once(child, 'exit'), delay(2500)])
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
+  }
+}, 90000)
+
 it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy in Chromium', async () => {
   const { server, origin } = await serveDemo({ authenticated: false })
   const profile = mkdtempSync(join(tmpdir(), 'physio-demo-'))
@@ -634,36 +830,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     connection = await connect(profile, origin, failures, cameraTest)
     const { send } = connection
     for (const domain of ['Page', 'Runtime', 'Network', 'DOMStorage']) await send(domain + '.enable')
-    async function evaluate(expression: string) {
-      const reply = await send('Runtime.evaluate', { expression, returnByValue: true })
-      if (reply.exceptionDetails) throw new Error('Browser assertion failed: ' + expression)
-      return reply.result.value
-    }
-    async function waitFor(expression: string, attempts = 400) {
-      for (let i = 0; i < attempts; i++) {
-        if (await evaluate(expression)) return
-        await delay(25)
-      }
-      throw new Error('Timed out waiting for ' + expression)
-    }
-    const visible = (selector: string) => waitFor(
-      'document.querySelector(' + JSON.stringify(selector) + ')?.getClientRects().length',
-    )
-    const clickText = (value: string) => evaluate(`(() => {
-      const button = Array.from(document.querySelectorAll('button, a'))
-        .find(item => item.textContent?.trim() === ${JSON.stringify(value)});
-      if (!button || button.getAttribute('disabled') !== null) throw new Error('Unavailable button: ' + ${JSON.stringify(value)});
-      button.click();
-      return true;
-    })()`)
-    const text = (value: string) => waitFor('document.body?.innerText.includes(' + JSON.stringify(value) + ')')
-    async function fill(selector: string, value: string) {
-      await evaluate(`(input => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)});
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-      })(document.querySelector(${JSON.stringify(selector)}))`)
-    }
+    const { evaluate, waitFor, visible, clickText, text, fill, installCamera } = clinicalControls(send)
     await send('Page.addScriptToEvaluateOnNewDocument', {
       source: 'window.standingFixture = null;',
     })
@@ -757,27 +924,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(await evaluate('Array.from(document.querySelectorAll(".execution-step-list li span"), item => item.textContent.trim())'))
       .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Cervical Flexion · 1 sec', 'Chair Pose · 1 sec'])
 
-    await evaluate(`(() => {
-      window.testTracks = [];
-      navigator.mediaDevices.getUserMedia = async () => {
-        const source = document.createElement('canvas');
-        source.width = 320; source.height = 240;
-        const context = source.getContext('2d');
-        context.fillRect(0, 0, 320, 240);
-        const stream = source.captureStream(12);
-        const track = stream.getVideoTracks()[0];
-        window.testTracks.push(track);
-        const timer = setInterval(() => {
-          if (track.readyState !== 'live') { clearInterval(timer); return; }
-          context.fillRect(0, 0, 320, 240);
-        }, 90);
-        return stream;
-      };
-    })()`)
+    await installCamera()
     await clickText('Start Camera')
     await waitFor('document.querySelector(".camera-surface video").videoWidth === 320')
     await text('No person detected')
     await text('Unavailable for this pose')
+    expect(await evaluate('document.querySelector(".standing-live-values")')).toBeNull()
     if (hasLiteModel) {
       await fill('select[name="poseModel"]', 'lite')
       await text('No person detected')
@@ -835,16 +987,45 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
       window.standingFixture[12] = point(.6, .34);
       window.standingFixture[23] = point(.4, .65);
       window.standingFixture[24] = point(.7, .65);
+      window.standingFixture[7] = point(.3, .15);
+      window.standingFixture[25] = point(.4, .75);
+      window.standingFixture[27] = point(.4, .9);
+      window.standingFixture[31] = point(.3, .9);
     })()`)
-    await waitFor('document.querySelector(".execution-live-readout .execution-measurements")?.innerText.includes("° (unverified)")')
+    const panel = 'document.querySelector(".standing-live-values")'
+    const allAngles = panel + '.querySelectorAll("li").length === 5 && !' + panel + '.innerText.includes("Unavailable")'
+    await text('Unvalidated image-plane geometric proxies')
+    await waitFor(allAngles)
+    const readings = await evaluate('Array.from(' + panel + '.querySelectorAll("strong"), n => n.textContent)')
+    expect(readings).toEqual(expect.arrayContaining(['-20.9°', '0.0°', '90.0°']))
+    await evaluate('window.standingFixture[31].visibility = 0')
+    await waitFor(panel + '.innerText.includes("Unavailable")')
+    expect(await evaluate(panel + '.innerText.match(/Unavailable/g).length')).toBe(1)
+    await evaluate('window.standingFixture[31].visibility = 1')
+    await waitFor(allAngles)
+    await evaluate('window.beforeLoss = window.standingFixture; window.standingFixture = []')
+    await waitFor('!' + panel + '.innerText.includes("°")')
+    await evaluate('window.standingFixture = window.beforeLoss')
+    await waitFor(allAngles)
+    await evaluate('window.freezeStandingVideo = true')
+    await waitFor('!' + panel + '.innerText.includes("°")')
+    await evaluate('window.freezeStandingVideo = false')
+    await waitFor(allAngles)
+    expect(await evaluate('window.testTracks.length')).toBe(1)
     await clickText('Start 3-second countdown')
+    await visible('.execution-timer')
+    await clickText('Pause')
+    await waitFor('!' + panel + '.innerText.includes("°")')
+    await clickText('Resume')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Cervical Flexion"')
     await text('Cervical ROM: Unavailable')
+    expect(await evaluate(panel)).toBeNull()
     expect(await evaluate('document.querySelector(".execution-live-readout .execution-measurements")')).toBeNull()
     expect(await evaluate('window.testTracks.length')).toBe(1)
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
     await clickText('Start 3-second countdown')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Chair Pose"')
+    expect(await evaluate(panel)).toBeNull()
     await text('No approved image or video has been added.')
     await text('Assessment review follows this pose.')
     await clickText('Skip this assessment')
@@ -873,6 +1054,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     const postureResults = saved[0].results as { preview_angles: Record<string, number> }[]
     expect(postureResults[0].preview_angles).toEqual({})
     expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
+    expect(Object.keys(postureResults[1].preview_angles)).toEqual(['trunk'])
+    expect(JSON.stringify(saved)).not.toMatch(/sharedObservationIds|standing-live|validSampleCount|ankle-included-angle/)
     expect(postureResults[2].preview_angles).toEqual({})
     expect(postureResults[3].preview_angles).toEqual({})
     expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({

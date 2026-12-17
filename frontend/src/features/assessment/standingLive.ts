@@ -1,0 +1,142 @@
+import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import type { FrameSize } from '../../../../shared/standing/geometry'
+import {
+  measureStandingObservations, standingDisplayCatalogue, type StandingView,
+} from '../../../../shared/standing/observations'
+import { createStandingTemporalAggregator, type StandingTemporalAggregator } from '../../../../shared/standing/temporal'
+
+const assessmentViews = new Map<string, StandingView>([
+  ['posture-anterior', 'anterior'],
+  ['posture-posterior', 'posterior'],
+  ['posture-left', 'left-lateral'],
+  ['posture-right', 'right-lateral'],
+])
+
+export function standingView(id: string | undefined) {
+  return id ? assessmentViews.get(id) : undefined
+}
+
+// Engineering defaults for the live display only.
+export const liveSettings = { windowMs: 2000, maxFrames: 120, minValidSamples: 5, refreshMs: 500 }
+
+export function standingAdapter(view: StandingView) {
+  const rows = standingDisplayCatalogue(view)
+  const ids = [...new Set(rows.map(row => row.observationId))]
+  return {
+    view,
+    rows,
+    measure(size: FrameSize, pose: DetectedPose) {
+      return measureStandingObservations(view, size, pose.landmarks, ids)
+    },
+  }
+}
+
+export type LiveReading = number | null
+type Session = {
+  sessionId: string
+  frameSize: FrameSize
+  engine: StandingTemporalAggregator
+  available: boolean[]
+  lastTime: number
+}
+
+// A single consumer per execution. Only channel availability and numerical
+// summaries survive the callback. No detector landmarks are retained here.
+export function createStandingLive(settings = liveSettings, now = () => performance.now()) {
+  let active: ReturnType<typeof standingAdapter> | undefined
+  let session: Session | undefined
+  let sequence = 0
+  let frameId = 0
+  let readings: readonly LiveReading[] = []
+  const listeners = new Set<() => void>()
+
+  function publish(next: readonly LiveReading[]) {
+    if (next.length === readings.length && next.every((value, i) => value === readings[i])) return
+    readings = next
+    listeners.forEach(listener => listener())
+  }
+
+  function invalidate() {
+    session = undefined
+    publish([])
+  }
+
+  function select(view?: StandingView) {
+    invalidate()
+    active = view && standingAdapter(view)
+  }
+
+  function begin(width: number, height: number) {
+    const adapter = active
+    if (!adapter) return
+    if (![width, height].every(n => Number.isSafeInteger(n) && n > 0)) {
+      invalidate()
+      return
+    }
+    const timestampMs = now()
+    if (!session || session.frameSize.width !== width || session.frameSize.height !== height ||
+        (session.lastTime >= 0 && timestampMs > session.lastTime + settings.windowMs)) {
+      invalidate()
+      const info = { sessionId: String(++sequence), frameSize: { width, height } }
+      session = { ...info, engine: createStandingTemporalAggregator(settings, info), available: [], lastTime: -1 }
+    }
+    const current = session
+    const { sessionId, frameSize, engine } = current
+    const { view } = adapter
+    const token = { frameId: ++frameId, timestampMs, generation: engine.generation, view, sessionId, frameSize }
+    let consumed = false
+    return (pose: DetectedPose | undefined, completedAt: number) => {
+      if (consumed || current !== session || token.generation !== engine.generation || token.frameId !== frameId) return
+      consumed = true
+      if (!Number.isFinite(timestampMs) || timestampMs < 0 || !Number.isFinite(completedAt) ||
+          completedAt < timestampMs || timestampMs < current.lastTime) return
+      if (!pose?.landmarks.length && current.lastTime < 0) return
+      if (!pose?.landmarks.length || Math.max(now(), completedAt) > timestampMs + settings.windowMs) {
+        invalidate()
+        return
+      }
+      const observations = adapter.measure(frameSize, pose)
+      // A distinct inference can share a clock tick. It may withdraw readings,
+      // but only a strictly newer sample can contribute or restore a channel.
+      const tied = timestampMs === current.lastTime
+      if (!tied) {
+        if (!engine.addFrame({ ...token, observations }).accepted) return
+        current.lastTime = timestampMs
+      }
+      current.available = adapter.rows.map((row, i) => (!tied || current.available[i]) &&
+        observations.some(o => o.observationId === row.observationId && o.side === row.side && o.availability === 'available'))
+      // Withdraw lost channels immediately, without publishing fresh values at camera FPS.
+      if (readings.some((value, i) => value !== null && !current.available[i])) {
+        publish(readings.map((value, i) => current.available[i] ? value : null))
+      }
+    }
+  }
+
+  function refresh() {
+    if (!session || !active || session.lastTime < 0) return
+    const time = now()
+    if (time > session.lastTime + settings.windowMs) {
+      invalidate()
+      return
+    }
+    const results = session.engine.snapshot(time)
+    const { available } = session
+    publish(active.rows.map((row, i) => {
+      if (!available[i]) return null
+      const result = results.find(({ key }) => key.view === row.view &&
+        key.observationId === row.observationId && key.side === row.side)
+      return result?.statistics?.median ?? null
+    }))
+  }
+
+  return {
+    select, begin, invalidate, refresh,
+    snapshot: () => readings,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+
+export type StandingLive = ReturnType<typeof createStandingLive>

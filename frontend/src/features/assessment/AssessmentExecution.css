@@ -114,7 +114,24 @@
   border-radius: var(--radius-control);
 }
 .execution-landmarks { display: inline-flex; align-items: center; gap: .4rem; }
-.execution-live-readout .execution-measurements { margin-top: .4rem; }
+.standing-live-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0 var(--space-4);
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  font-size: .875rem;
+}
+.standing-live-values li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--color-border);
+  padding-block: var(--space-2);
+}
+.standing-live-values strong { font-variant-numeric: tabular-nums; font-weight: 600; }
 .execution-position-status { margin-block: var(--space-4) var(--space-2); }
 .execution-controls { margin-top: var(--space-4); }
 .execution-camera .execution-primary-button:enabled { background: var(--color-primary); color: var(--color-on-primary); }

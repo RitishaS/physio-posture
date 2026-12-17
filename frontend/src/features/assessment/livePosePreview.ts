@@ -7,6 +7,7 @@ import type { View } from './assessmentConfig'
 import type { AssessmentState } from './assessmentState'
 import { traceStandingPose } from './standingTrace'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import type { StandingLive } from './standingLive'
 
 const models = createPoseLandmarkerSession()
 const poseViews = { front: 'front', back: 'rear', left: 'left_side', right: 'right_side' } satisfies Record<View, VisualizationView>
@@ -20,7 +21,7 @@ export type PosePreviewFrame = (pose: DetectedPose | undefined, width: number, h
 
 export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElement, stream: MediaStream,
   model: PoseModel, onStatus: (status: PosePreviewStatus) => void, initialOptions: PosePreviewOptions,
-  onFrame?: PosePreviewFrame, staticAngleLabels = false) {
+  onFrame?: PosePreviewFrame, staticAngleLabels = false, live?: StandingLive) {
   const tracks = stream.getVideoTracks()
   const renderer = createSkeletonRenderer(canvas, video, {
     bodyGuide: initialOptions.mode === 'standing' || staticAngleLabels, staticAngleLabels,
@@ -52,6 +53,13 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   }
 
   configure(initialOptions)
+  const invalidate = () => live?.invalidate()
+  video.addEventListener('resize', invalidate)
+  video.addEventListener('stalled', invalidate)
+  for (const track of tracks) {
+    track.addEventListener('mute', invalidate)
+    track.addEventListener('ended', invalidate)
+  }
   void lease.ready.then(delegate => {
     if (disposed) return
     onStatus({ message: `Waiting for video · ${delegate}` })
@@ -62,9 +70,20 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
         currentPose = pose
         renderer.render(showPose ? pose?.landmarks : undefined)
       },
-      onInferenceStart: onFrame && (() => pose => onFrame(pose, video.videoWidth, video.videoHeight)),
+      onInferenceStart: (onFrame || live) && (() => {
+        const width = video.videoWidth
+        const height = video.videoHeight
+        const complete = currentMode === 'standing' && !document.hidden ? live?.begin(width, height) : undefined
+        return (pose, completedAt) => {
+          if (disposed) return
+          if (width !== video.videoWidth || height !== video.videoHeight || document.hidden) invalidate()
+          else complete?.(pose, completedAt)
+          onFrame?.(pose, width, height)
+        }
+      }),
       onDiagnostics: diagnostics => {
         const { status } = diagnostics
+        if (status !== 'detecting' && status !== 'no-person') invalidate()
         const message = {
           idle: 'Unavailable', waiting: 'Waiting for video', detecting: 'Person detected',
           'no-person': 'No person detected', failed: 'Pose detection failed. Restart the camera to retry.',
@@ -83,6 +102,13 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
     },
     dispose() {
       disposed = true
+      video.removeEventListener('resize', invalidate)
+      video.removeEventListener('stalled', invalidate)
+      for (const track of tracks) {
+        track.removeEventListener('mute', invalidate)
+        track.removeEventListener('ended', invalidate)
+      }
+      invalidate()
       detection.stop()
       renderer.dispose()
       lease.release()
