@@ -362,3 +362,124 @@ describe('Standing inference lifecycle', () => {
     expect(clear).toHaveBeenCalledOnce()
   })
 })
+
+describe('final hold window', () => {
+  it.each(['anterior', 'posterior', 'left', 'right'])('freezes %s before delayed timers and callbacks', id => {
+    const { live, sample, advance, time } = harness('posture-' + id)
+    sample(9)
+    live.startHold(time(), 1090, 'execution', 3, 1)
+    sample(5)
+    advance()
+    const pending = live.begin(640, 480)!
+    advance(4000)
+    pending(undefined, time())
+    sample()
+    live.refresh()
+    const result = live.freeze()!
+    expect(result.measurements).toHaveLength(['left', 'right'].includes(id) ? 5 : 8)
+    expect(result.measurements.every(row => row.quality.valid_samples === 5 && row.value !== null)).toBe(true)
+    expect(result.measurements[0].quality).toMatchObject({ sample_span_ms: 40, last_sample_age_ms: 950 })
+    live.invalidate()
+    expect(live.freeze()).toBe(result)
+  })
+
+  it('withdraws one lost channel and clears all channels on complete loss', () => {
+    const { live, sample, pose, time, advance } = harness()
+    live.startHold(0, 60, 'execution', 1, 0)
+    sample(5)
+    pose.landmarks[31].visibility = 0
+    sample()
+    expect(live.freeze()!.measurements.filter(row => row.unavailable_reason === 'channel-withdrawn')).toHaveLength(1)
+    live.startHold(time(), 130, 'execution', 1, 1)
+    sample(6)
+    advance()
+    live.begin(640, 480)?.(undefined, time())
+    expect(live.freeze()!.measurements.every(row => row.value === null && row.unavailable_reason === 'pose-lost')).toBe(true)
+  })
+
+  it('starts fresh after pause, resume and invalidation', () => {
+    const { live, sample, time } = harness()
+    live.startHold(0, 500, 'execution', 1, 0)
+    sample(7)
+    live.invalidate()
+    live.startHold(time(), 110, 'execution', 1, 0)
+    sample(4)
+    expect(live.freeze()!.measurements[0]).toMatchObject({ value: null, unavailable_reason: 'insufficient-valid-samples' })
+  })
+})
+
+it('rejects countdown callbacks and samples that expire before completion', () => {
+  const { live, sample, advance, time, pose } = harness()
+  const old = live.begin(640, 480)!
+  live.startHold(0, 2051, 'execution', 2, 0)
+  expect(old(pose, time())).toBeUndefined()
+  sample(5)
+  advance(2001)
+  expect(live.freeze()!.measurements.every(row => row.value === null && row.quality.total_samples === 0)).toBe(true)
+})
+
+it('keeps the last qualified median when inference completes one tick late', () => {
+  const { live, sample, advance, time } = harness()
+  live.startHold(0, 100, 'execution', 1, 0)
+  sample(5)
+  advance(40)
+  const late = live.begin(640, 480)!
+  advance(11)
+  expect(late(undefined, time())).toBeUndefined()
+  live.invalidate()
+  const row = live.freeze()!.measurements[0]
+  expect(row.quality).toMatchObject({ total_samples: 5, last_sample_age_ms: 50 })
+  expect(row.availability).toBe('available')
+})
+
+it('counts the 99.99 ms frame even if measurement finishes at 100.01 ms', () => {
+  let clock = 0
+  const live = createStandingLive(liveSettings, () => clock)
+  live.select('anterior')
+  const account = vi.fn()
+  live.startHold(0, 100, 'execution', 1, 0, account)
+  const pose = fixture()
+  for (clock of [10, 20, 30, 40]) live.begin(640, 480)!(pose, clock)
+  clock = 99.99
+  const complete = live.begin(640, 480)!
+  const crossing = {
+    ...pose,
+    get landmarks() {
+      clock = 100.01
+      return pose.landmarks
+    },
+  }
+  complete(crossing, 99.99)
+  expect(clock).toBe(100.01)
+  expect(account).toHaveBeenCalledTimes(5)
+  expect(live.begin(640, 480)).toBeUndefined()
+  const frozen = live.freeze()!
+  expect(frozen.measurements.every(row => row.quality.total_samples === account.mock.calls.length)).toBe(true)
+  expect(frozen.measurements[0].availability).toBe('available')
+  const original = JSON.stringify(frozen)
+  live.invalidate()
+  expect(JSON.stringify(live.freeze())).toBe(original)
+})
+
+it('accounts only the eligible generation and rejects late delivery, duplicate samples and countdown callbacks', () => {
+  const { live, pose, advance, time } = harness()
+  const account = vi.fn()
+  const countdown = live.begin(640, 480)!
+  live.startHold(0, 100, 'execution', 1, 0, account)
+  countdown(pose, 0)
+  const paused = live.begin(640, 480)!
+  live.cancelHold()
+  live.startHold(0, 100, 'execution', 1, 0, account)
+  paused(pose, 0)
+  advance(10)
+  live.begin(640, 480)!(pose, time())
+  live.begin(640, 480)!(pose, time())
+  advance(10)
+  live.begin(640, 480)!(undefined, time())
+  advance(79.99)
+  const late = live.begin(640, 480)!
+  advance(.02)
+  late(pose, 99.99)
+  expect(account.mock.calls.map(call => call[0])).toEqual([pose, undefined])
+  expect(live.freeze()!.measurements.every(row => row.unavailable_reason === 'pose-lost')).toBe(true)
+})

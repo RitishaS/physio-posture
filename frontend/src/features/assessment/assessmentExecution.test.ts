@@ -71,3 +71,11 @@ it('reports only technically available geometry for the selected view', () => {
   expect(readPreviewAngles('left', sample, 320, 240)).toEqual({})
   expect(readPreviewAngles(undefined, sample, 320, 240)).toEqual({})
 })
+
+it('leaves historical and pending steps without fabricated measurements', () => {
+  const results = initialExecutionResults(steps)
+  const legacy = { ...results[1], status: 'completed', preview_angles: { trunk: 0 } }
+  expect(JSON.parse(JSON.stringify(legacy))).not.toHaveProperty('standing_measurements')
+  expect(legacy.preview_angles.trunk).toBe(0)
+  expect(results.every(row => !row.standing_measurements)).toBe(true)
+})

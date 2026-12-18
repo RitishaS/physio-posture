@@ -1,3 +1,4 @@
+import StandingSavedMeasurements from './StandingSavedMeasurements'
 import { assessmentNames, staticPosture } from '../self-assessment/selfAssessment'
 import { measurements, standing } from './assessmentConfig'
 import { availableNumber } from './assessmentComparison'
@@ -27,6 +28,7 @@ export default function AssessmentExecutionResults({ execution }: { execution: A
             : <div><dt>Image-plane preview angles</dt><dd>{savedAngles(result)}</dd></div>}
           <div><dt>Physiotherapist observation</dt><dd>{result.observation || 'Not recorded'}</dd></div>
         </dl>
+        <StandingSavedMeasurements result={result} />
       </li>)}</ol>}
   </section>
 }

@@ -1,0 +1,300 @@
+{
+  "anterior": [
+    {
+      "observation_id": "A05",
+      "shared_observation_ids": [
+        "A05"
+      ],
+      "side": "bilateral",
+      "proxy": "shoulder",
+      "method": "signed-horizontal-inclination",
+      "unit": "deg",
+      "label": "Shoulder-line inclination"
+    },
+    {
+      "observation_id": "A10",
+      "shared_observation_ids": [
+        "A10"
+      ],
+      "side": "bilateral",
+      "proxy": "hip",
+      "method": "signed-horizontal-inclination",
+      "unit": "deg",
+      "label": "Hip-line inclination"
+    },
+    {
+      "observation_id": "A11",
+      "shared_observation_ids": [
+        "A11",
+        "A12"
+      ],
+      "side": "left",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "A11",
+      "shared_observation_ids": [
+        "A11",
+        "A12"
+      ],
+      "side": "right",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "trunk-inclination",
+      "shared_observation_ids": [
+        "trunk-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "hip-shoulder",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Trunk inclination"
+    },
+    {
+      "observation_id": "ear-shoulder-inclination",
+      "shared_observation_ids": [
+        "ear-shoulder-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "shoulder-ear",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Ear-to-shoulder inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "left",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "right",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    }
+  ],
+  "posterior": [
+    {
+      "observation_id": "P10",
+      "shared_observation_ids": [
+        "P10"
+      ],
+      "side": "left",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "P10",
+      "shared_observation_ids": [
+        "P10"
+      ],
+      "side": "right",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "posterior-shoulder-inclination",
+      "shared_observation_ids": [
+        "posterior-shoulder-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "shoulder",
+      "method": "signed-horizontal-inclination",
+      "unit": "deg",
+      "label": "Shoulder-line inclination"
+    },
+    {
+      "observation_id": "posterior-hip-inclination",
+      "shared_observation_ids": [
+        "posterior-hip-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "hip",
+      "method": "signed-horizontal-inclination",
+      "unit": "deg",
+      "label": "Hip-line inclination"
+    },
+    {
+      "observation_id": "trunk-inclination",
+      "shared_observation_ids": [
+        "trunk-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "hip-shoulder",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Trunk inclination"
+    },
+    {
+      "observation_id": "ear-shoulder-inclination",
+      "shared_observation_ids": [
+        "ear-shoulder-inclination"
+      ],
+      "side": "bilateral",
+      "proxy": "shoulder-ear",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Ear-to-shoulder inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "left",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "right",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    }
+  ],
+  "left-lateral": [
+    {
+      "observation_id": "L10",
+      "shared_observation_ids": [
+        "L10",
+        "L11"
+      ],
+      "side": "left",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "trunk-inclination",
+      "shared_observation_ids": [
+        "trunk-inclination"
+      ],
+      "side": "left",
+      "proxy": "hip-shoulder",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Trunk inclination"
+    },
+    {
+      "observation_id": "ear-shoulder-inclination",
+      "shared_observation_ids": [
+        "ear-shoulder-inclination"
+      ],
+      "side": "left",
+      "proxy": "shoulder-ear",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Ear-to-shoulder inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "left",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    },
+    {
+      "observation_id": "ankle-included-angle",
+      "shared_observation_ids": [
+        "ankle-included-angle"
+      ],
+      "side": "left",
+      "proxy": "knee-ankle-foot-index",
+      "method": "included-image-angle",
+      "unit": "deg",
+      "label": "Ankle included angle"
+    }
+  ],
+  "right-lateral": [
+    {
+      "observation_id": "L10",
+      "shared_observation_ids": [
+        "L10",
+        "L11"
+      ],
+      "side": "right",
+      "proxy": "hip-knee-ankle",
+      "method": "signed-joint-deviation",
+      "unit": "deg",
+      "label": "Knee deviation"
+    },
+    {
+      "observation_id": "trunk-inclination",
+      "shared_observation_ids": [
+        "trunk-inclination"
+      ],
+      "side": "right",
+      "proxy": "hip-shoulder",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Trunk inclination"
+    },
+    {
+      "observation_id": "ear-shoulder-inclination",
+      "shared_observation_ids": [
+        "ear-shoulder-inclination"
+      ],
+      "side": "right",
+      "proxy": "shoulder-ear",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Ear-to-shoulder inclination"
+    },
+    {
+      "observation_id": "lower-leg-inclination",
+      "shared_observation_ids": [
+        "lower-leg-inclination"
+      ],
+      "side": "right",
+      "proxy": "ankle-knee",
+      "method": "signed-vertical-inclination",
+      "unit": "deg",
+      "label": "Lower-leg inclination"
+    },
+    {
+      "observation_id": "ankle-included-angle",
+      "shared_observation_ids": [
+        "ankle-included-angle"
+      ],
+      "side": "right",
+      "proxy": "knee-ankle-foot-index",
+      "method": "included-image-angle",
+      "unit": "deg",
+      "label": "Ankle included angle"
+    }
+  ]
+}

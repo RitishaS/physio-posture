@@ -397,3 +397,222 @@ def test_session_can_end_with_already_saved_results_after_capture_closes(executi
     })
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["status"] == "stopped"
+
+
+def test_standing_synthetic_workflow(execution_client, postgres, monkeypatch):
+    from sqlalchemy import text
+    from app.models.clinical import AssessmentExecution
+    from test_standing_measurements import snapshot
+
+    client, _, patient, capture = execution_client
+    execution = uuid4()
+    path = f"{ROOT}/{execution}"
+    views = ["anterior", "posterior", "left-lateral", "right-lateral", "anterior"]
+    steps = [dict(PLAN[1], sequence=i, assessment_id="posture-" + view.split("-")[0])
+             for i, view in enumerate(views, 1)]
+    with Session(postgres) as database, database.begin():
+        assert database.scalar(text("select current_schema()")).startswith("standing_test_")
+        database.get(PatientSelfAssessment, (patient, "static-posture")).steps = steps
+    started = client.post(ROOT, json=dict(patient_id=str(patient), capture_id=str(capture), execution_id=str(execution)))
+    assert started.status_code == 201
+    rows = started.json()["results"]
+    for step, view, row in zip(steps, views, rows, strict=True):
+        saved = snapshot(view, execution, step["sequence"])
+        measured = saved["measurements"][0]
+        measured.update(value=-3.25)
+        measured["quality"].update(minimum=-4.123456789, maximum=-2, median_absolute_deviation=.25)
+        lost = saved["measurements"][-1]
+        lost.update(availability="unavailable", value=None, unavailable_reason="insufficient-valid-samples")
+        lost["quality"].update(valid_samples=3, minimum=None, maximum=None, median_absolute_deviation=None)
+        row.update(status="completed", elapsed_seconds=8, detected_samples=6, landmark_count=33,
+                   preview_angles={"trunk": 8.25}, unavailable_reason="protocol-unapproved", standing_measurements=saved)
+    payload = dict(revision=0, status="completed", results=rows)
+    assert client.put(path, json=payload).status_code == 403
+    gate = "PHYSIO_STANDING_SYNTHETIC_PATIENT_ID"
+    monkeypatch.setenv(gate, str(patient))
+    bad = deepcopy(payload)
+    bad["results"][0]["standing_measurements"]["execution_id"] = str(uuid4())
+    assert client.put(path, json=bad).status_code == 409
+    bad = deepcopy(payload)
+    bad["results"][0]["standing_measurements"] = rows[-1]["standing_measurements"]
+    assert client.put(path, json=bad).status_code == 422
+    response = client.put(path, json=payload)
+    assert response.status_code == 200, response.text
+    assert client.put(path, json=payload).json() == response.json()
+    assert client.get(path).json()["results"] == rows
+    with Session(postgres) as database:
+        assert database.get(AssessmentExecution, execution).results == rows
+        size = database.scalar(text("select octet_length(results::text) from assessment_executions"))
+        assert size < 5 * 8192
+    monkeypatch.delenv(gate)
+    payload["revision"] = 1
+    stripped = deepcopy(payload)
+    stripped["results"][0].pop("standing_measurements")
+    assert client.put(path, json=stripped).status_code == 409
+    replaced = deepcopy(payload)
+    replaced["results"][0]["standing_measurements"]["measurements"][0]["value"] = -3
+    assert client.put(path, json=replaced).status_code == 409
+    rows[0]["observation"] = "Révision — café " * 90
+    payload["finalized"] = True
+    review = client.put(path, json=payload)
+    assert review.status_code == 200, review.text
+    assert review.json()["results"] == rows
+    params = dict(patient_id=str(patient), assessment_id="posture-anterior", category="static-posture")
+    assert client.get(ROOT + "/previous", params=params).json()["result"] == rows[-1]
+    report = f"/api/clinician/assessment-reports/{execution}"
+    preview = client.get(report, params={"kind": "full"}).json()
+    section = next(section for section in preview["sections"] if section["title"] == "Assessment results")
+    assert "Synthetic research use only" in section["message"]
+    groups = section["groups"]
+    assert len(groups) == 5
+    assert "Shoulder-line inclination (bilateral) · A05" in {item["label"] for item in groups[0]["fields"]}
+    assert "Knee deviation (left) · L10/L11" in {item["label"] for item in groups[2]["fields"]}
+    for group in groups:
+        values = " ".join(item["value"] for item in group["fields"])
+        assert all(term in values for term in ("-3.3°", "0.0°", "8.25°", "insufficient valid samples", "5/6 valid"))
+    pdf = client.get(report + "/pdf", params=dict(kind="full", revision=2))
+    assert pdf.status_code == 200
+    pages = PdfReader(BytesIO(pdf.content)).pages
+    content = " ".join(" ".join(page.extract_text() for page in pages).split())
+    print("Synthetic JSONB bytes", size, "PDF pages", len(pages), "extracted characters", len(content))
+    assert len(pages) > 1 and content.count("-3.3°") == 5
+    assert "Experimental Standing results" in pages[0].extract_text()
+    assert "Knee deviation (left) · L10/L11" in content
+    for term in ("Révision", "café", "insufficient valid samples", "unvalidated", "5/6 valid", "0.0°"):
+        assert term in content
+    assert client.put(path, json=dict(payload, revision=2, finalized=False)).status_code == 409
+
+
+def test_standing_retake_and_historical_guard(execution_client, monkeypatch):
+    from test_standing_measurements import snapshot
+
+    client, _, patient, capture = execution_client
+    monkeypatch.setenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID", str(patient))
+    execution = uuid4()
+    path = f"{ROOT}/{execution}"
+    assert client.post(ROOT, json=dict(patient_id=str(patient), capture_id=str(capture),
+                                       execution_id=str(execution))).status_code == 201
+    rows = [result(PLAN[0]), result(PLAN[1], status="completed", elapsed_seconds=8, detected_samples=6,
+                                    unavailable_reason="protocol-unapproved")]
+    def save(revision):
+        return client.put(path, json=dict(revision=revision, results=rows, status="in_progress")).status_code
+
+    assert save(0) == 200
+    rows[1]["standing_measurements"] = snapshot("left-lateral", execution, 2)
+    assert save(1) == 409
+    rows[1] = result(PLAN[1], attempts=1)
+    assert save(1) == 200
+    rows[1].update(status="completed", elapsed_seconds=8, detected_samples=6, unavailable_reason="protocol-unapproved",
+                   standing_measurements=dict(snapshot("left-lateral", execution, 2), attempt=1))
+    assert save(2) == 200
+    rows[0].update(status="skipped", unavailable_reason="skipped")
+    assert save(3) == 200
+    rows[1] = result(PLAN[1], attempts=3)
+    assert save(4) == 409
+    rows[1]["attempts"] = 2
+    assert save(4) == 409  # Legacy client, even with the allowlist enabled.
+    rows[1]["retake_standing_schema_version"] = 1
+    monkeypatch.delenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID")
+    assert save(4) == 403
+    assert client.get(path).json()["results"][1]["standing_measurements"]["attempt"] == 1
+    monkeypatch.setenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID", str(patient))
+    assert save(4) == 200
+    assert save(4) == 200  # Identical retry after a lost response.
+    assert client.get(path).json()["results"][1] == result(PLAN[1], attempts=2)
+    rows[1] = result(PLAN[1], attempts=2, status="completed", elapsed_seconds=8, detected_samples=6,
+                     unavailable_reason="protocol-unapproved",
+                     standing_measurements=dict(snapshot("left-lateral", execution, 2), attempt=2))
+    assert save(5) == 200
+    assert client.get(path).json()["results"][1] == rows[1]
+
+
+def test_browser_standing_replay(execution_client, postgres, monkeypatch):
+    """Replay the browser's PUT bodies in memory when invoked by the Chromium test."""
+    import json
+    import os
+    import sys
+    from uuid import UUID
+    from app.models.clinical import AssessmentExecution
+    from app.assessment_reports import decimal
+    from test_standing_measurements import snapshot
+
+    client, _, patient, capture = execution_client
+    monkeypatch.setenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID", str(patient))
+    if os.getenv("PHYSIO_REPLAY_STDIN") == "1":
+        data = json.load(sys.stdin)
+        steps, requests, execution = data["steps"], data["requests"], data["id"]
+    else:
+        execution = str(uuid4())
+        steps = [PLAN[1] | dict(sequence=1)]
+        rows = [result(steps[0], status="completed", elapsed_seconds=8, detected_samples=6,
+                       unavailable_reason="protocol-unapproved", standing_measurements=snapshot("left-lateral", execution))]
+        requests = [dict(revision=0, status="completed", results=rows, finalized=True)]
+    with Session(postgres) as database, database.begin():
+        database.get(PatientSelfAssessment, (patient, "static-posture")).steps = steps
+    records = []
+    for session in range(2):
+        identifier = str(uuid4()) if session == 0 else execution
+        path = f"{ROOT}/{identifier}"
+        start = client.post(ROOT, json=dict(patient_id=str(patient), capture_id=str(capture), execution_id=identifier))
+        assert start.status_code == 201, start.text
+        for payload in deepcopy(requests):
+            if not session:
+                for row in payload["results"]:
+                    if "standing_measurements" in row:
+                        row["standing_measurements"]["execution_id"] = identifier
+            response = client.put(path, json=payload)
+            assert response.status_code == 200, response.text
+        saved = client.get(path).json()
+        assert saved["finalized"] and saved["results"] == payload["results"]
+        with Session(postgres) as database:
+            assert database.get(AssessmentExecution, UUID(identifier)).results == payload["results"]
+        records.append(saved)
+    profile = client.get(f"/api/clinician/patients/{patient}", params=dict(include_assessments=True)).json()
+    assert {item["id"] for item in profile["assessments"]} == {record["id"] for record in records}
+    path = f"/api/clinician/assessment-reports/{execution}"
+    preview = client.get(path, params=dict(kind="full")).json()
+    pdf = client.get(path + "/pdf", params=dict(kind="full", revision=saved["revision"]))
+    pages = PdfReader(BytesIO(pdf.content)).pages
+    content = " ".join(" ".join(page.extract_text() for page in pages).split())
+    for step in saved["results"]:
+        for row in step["standing_measurements"]["measurements"]:
+            term = decimal(row["value"]) + "°" if row["value"] is not None else row["unavailable_reason"].replace("-", " ")
+            assert term in content and term in str(preview)
+    if os.getenv("PHYSIO_REPLAY_STDIN") == "1":
+        print("REPLAY=" + json.dumps(dict(records=records, preview=preview, pages=len(pages))))
+
+
+@pytest.mark.parametrize("other_status", ["completed", "skipped"])
+def test_retake_only_resets_one_step(execution_client, monkeypatch, other_status):
+    from test_standing_measurements import snapshot
+
+    client, _, patient, capture = execution_client
+    execution = str(uuid4())
+    path = f"{ROOT}/{execution}"
+    monkeypatch.setenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID", str(patient))
+    assert client.post(ROOT, json=dict(patient_id=str(patient), capture_id=str(capture),
+                                       execution_id=execution)).status_code == 201
+    yoga = result(PLAN[0], status=other_status, elapsed_seconds=12 if other_status == "completed" else 0,
+                  unavailable_reason="protocol-unapproved" if other_status == "completed" else "skipped")
+    standing = result(PLAN[1], status="completed", elapsed_seconds=8, detected_samples=6,
+                      unavailable_reason="protocol-unapproved", preview_angles={"trunk": 8.25},
+                      standing_measurements=snapshot("left-lateral", execution, 2))
+    original = [yoga, standing]
+    assert client.put(path, json=dict(revision=0, results=original, status="completed")).status_code == 200
+
+    def retake(first, second):
+        return client.put(path, json=dict(revision=1, results=[first, second], status="in_progress"))
+
+    reset_yoga = result(PLAN[0], attempts=1)
+    reset_standing = result(PLAN[1], attempts=1, retake_standing_schema_version=1)
+    assert retake(reset_yoga, reset_standing).status_code == 409
+    assert retake(reset_yoga | dict(detected_samples=1), standing).status_code == 409
+    assert retake(reset_yoga, standing | dict(preview_angles={"trunk": 79}, detected_samples=9999)).status_code == 422
+    assert retake(yoga | dict(detected_samples=9999), reset_standing).status_code == 422
+    assert client.get(path).json()["results"] == original
+    monkeypatch.delenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID")
+    edited = standing | dict(observation="Synthetic observation")
+    assert retake(reset_yoga, edited).status_code == 200
+    assert client.get(path).json()["results"] == [reset_yoga, edited]
+    assert client.put(path, json=dict(revision=2, results=[reset_yoga, edited | dict(detected_samples=9999)],
+                                      status="in_progress")).status_code == 422

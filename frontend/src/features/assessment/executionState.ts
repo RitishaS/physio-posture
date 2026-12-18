@@ -18,6 +18,7 @@ export interface AssessmentStepResult extends AssessmentStep {
   unavailable_reason: 'not-assessed' | 'protocol-unapproved' | 'no-person-detected' | 'skipped'
   attempts: number
   observation: string
+  standing_measurements?: import('./standingPersistence').StandingSnapshot
   preview_angles: PreviewAngles
 }
 

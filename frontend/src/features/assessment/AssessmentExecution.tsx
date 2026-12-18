@@ -1,3 +1,5 @@
+import { standingRetake } from './standingPersistence'
+import StandingSavedMeasurements from './StandingSavedMeasurements'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createStandingLive, liveSettings, standingView } from './standingLive'
 import StandingMeasurementPanel from './StandingMeasurementPanel'
@@ -25,6 +27,7 @@ type Phase = 'positioning' | 'countdown' | 'performing' | 'step-summary' | 'revi
 
 const initialPoseStatus: PosePreviewStatus = { message: 'Camera not started' }
 const initialCameraState: CameraState = { status: 'off' }
+const retakeUnavailable = 'Retaking saved Standing measurements requires a compatible client and experimental writes enabled for this patient.'
 const CAPTURE_RECHECK_MS = 10_000
 
 export default function AssessmentExecution({
@@ -36,6 +39,8 @@ export default function AssessmentExecution({
 }) {
   const navigate = useNavigate()
   const [execution, setExecution] = useState<AssessmentExecutionRecord | undefined>(undefined)
+  const frozenStep = useRef<AssessmentStepResult | undefined>(undefined)
+  const experiment = !!clinical && patient.id === import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID
   const executionRef = useRef<AssessmentExecutionRecord | undefined>(undefined)
   const [results, setResults] = useState(() => initialExecutionResults(config.steps))
   const resultsRef = useRef(results)
@@ -57,7 +62,7 @@ export default function AssessmentExecution({
   const [countdown, setCountdown] = useState(3)
   const [elapsed, setElapsed] = useState(0)
   const elapsedRef = useRef(0)
-  const activeSince = useRef<{ startedAt: number; before: number } | null>(null)
+  const activeSince = useRef<{ startedAt: number; before: number; deadline: number } | null>(null)
   const detectedSamples = useRef(0)
   const missingSamples = useRef(0)
   const interrupted = useRef(false)
@@ -186,8 +191,7 @@ export default function AssessmentExecution({
       setPoseStatus(initialPoseStatus)
     }
   }, [])
-  const handleFrame = useCallback((pose: DetectedPose | undefined, width: number, height: number) => {
-    if (activeSince.current === null || completionStarted.current || writing.current) return
+  const accountFrame = useCallback((pose: DetectedPose | undefined, width: number, height: number) => {
     lastAngles.current = readPreviewAngles(liveView.current, pose, width, height)
     if (pose?.landmarks.length) {
       detectedSamples.current += 1
@@ -196,6 +200,13 @@ export default function AssessmentExecution({
       missingSamples.current += 1
     }
   }, [])
+
+  const handleFrame = useCallback((pose: DetectedPose | undefined, width: number, height: number) => {
+    // Experimental Standing holds account directly inside the eligible inference callback.
+    if (experiment && liveView.current) return
+    if (!activeSince.current || completionStarted.current || writing.current) return
+    if (performance.now() <= activeSince.current.deadline) accountFrame(pose, width, height)
+  }, [experiment, accountFrame])
 
   const save = useCallback(async (
     nextResults: AssessmentStepResult[], status: ExecutionStatus, finalized = false,
@@ -221,8 +232,10 @@ export default function AssessmentExecution({
     setMessage('')
     const hasMissingDetection = interrupted.current || missingSamples.current > 0 || detectedSamples.current === 0
     const next = [...resultsRef.current]
-    next[index] = {
+    const snapshot = experiment && measurementView && !frozenStep.current ? live.freeze() : undefined
+    frozenStep.current ??= {
       ...next[index],
+      ...(snapshot ? { standing_measurements: snapshot } : {}),
       status: 'completed',
       elapsed_seconds: Math.min(currentStep.duration_seconds, Math.floor(elapsedSeconds)),
       detected_samples: detectedSamples.current,
@@ -233,9 +246,12 @@ export default function AssessmentExecution({
       unavailable_reason: hasMissingDetection ? 'no-person-detected' : 'protocol-unapproved',
       preview_angles: executionView(currentStep.assessment_id) ? lastAngles.current : {},
     }
+    next[index] = frozenStep.current
     const final = next.every(result => result.status !== 'pending')
     try {
       await save(next, final ? 'completed' : 'in_progress')
+      frozenStep.current = undefined
+      live.cancelHold()
       setPhase('step-summary')
       elapsedRef.current = 0
       activeSince.current = null
@@ -250,7 +266,7 @@ export default function AssessmentExecution({
       writing.current = false
       setBusy(false)
     }
-  }, [currentStep, index, save])
+  }, [currentStep, index, save, experiment, measurementView, live])
 
   const finishStepRef = useRef(finishStep)
   finishStepRef.current = finishStep
@@ -275,6 +291,7 @@ export default function AssessmentExecution({
         interrupted.current = false
         landmarkCount.current = 0
         lastAngles.current = {}
+        frozenStep.current = undefined
         completionStarted.current = false
         setElapsed(0)
         setPaused(false)
@@ -297,22 +314,33 @@ export default function AssessmentExecution({
   useEffect(() => {
     if (phase !== 'performing' || paused || !currentStep) return
     if (!ready) {
+      // A post-deadline loss may reach React before the delayed completion timer.
+      if (experiment && measurementView && !frozenStep.current && live.freeze()) {
+        void finishStepRef.current(currentStep.duration_seconds)
+        return
+      }
+      live.cancelHold()
       interrupted.current = true
       lastAngles.current = {}
       setPaused(true)
       return
     }
-    const active = { startedAt: performance.now(), before: elapsedRef.current }
+    const startedAt = performance.now()
+    const deadline = startedAt + (currentStep.duration_seconds - elapsedRef.current) * 1000
+    const active = { startedAt, before: elapsedRef.current, deadline }
     activeSince.current = active
+    if (experiment && measurementView && executionRef.current) {
+      live.startHold(active.startedAt, deadline, executionRef.current.id, currentStep.sequence, resultsRef.current[index].attempts, accountFrame)
+    }
     const timer = window.setInterval(() => {
       if (activeSince.current !== active) return
       const currentElapsed = elapsedAt(active.before, active.startedAt, performance.now(), currentStep.duration_seconds)
       setElapsed(currentElapsed)
-      if (currentElapsed >= currentStep.duration_seconds && !writing.current) {
+      if (performance.now() >= deadline && !writing.current) {
         window.clearInterval(timer)
-        elapsedRef.current = currentElapsed
+        elapsedRef.current = currentStep.duration_seconds
         activeSince.current = null
-        void finishStepRef.current(currentElapsed)
+        void finishStepRef.current(currentStep.duration_seconds)
       }
     }, 100)
     return () => {
@@ -323,7 +351,7 @@ export default function AssessmentExecution({
         activeSince.current = null
       }
     }
-  }, [currentStep, paused, phase, ready])
+  }, [currentStep, paused, phase, ready, experiment, live, measurementView, index, accountFrame])
 
   useEffect(() => {
     if (phase !== 'step-summary' || busy) return
@@ -425,6 +453,9 @@ export default function AssessmentExecution({
       const final = next.every(result => result.status !== 'pending')
       await save(next, final ? 'completed' : 'in_progress')
       setMessage('')
+      live.cancelHold()
+      frozenStep.current = undefined
+      setCompletionSaveFailed(false)
       setPhase('step-summary')
       activeSince.current = null
     } catch (error) {
@@ -477,11 +508,18 @@ export default function AssessmentExecution({
 
   async function retakeStep(position: number) {
     if (writing.current || !resultsRef.current[position] || !executionRef.current || accessLost) return
+    const snapshot = resultsRef.current[position].standing_measurements
+    const acknowledgement = standingRetake(snapshot, experiment)
+    if (!acknowledgement) {
+      setMessage(retakeUnavailable)
+      return
+    }
     writing.current = true
     if (phase === 'performing') freezeHold()
     const next = [...resultsRef.current]
     next[position] = {
       ...next[position],
+      ...acknowledgement,
       status: 'pending',
       elapsed_seconds: 0,
       detected_samples: 0,
@@ -489,11 +527,14 @@ export default function AssessmentExecution({
       landmark_count: 0,
       preview_angles: {},
       unavailable_reason: 'not-assessed',
+      standing_measurements: undefined,
       attempts: next[position].attempts + 1,
     }
     setBusy(true)
     try {
       await save(next, 'in_progress')
+      frozenStep.current = undefined
+      live.cancelHold()
       detectedSamples.current = 0
       missingSamples.current = 0
       landmarkCount.current = 0
@@ -503,8 +544,10 @@ export default function AssessmentExecution({
       setCompletionSaveFailed(false)
       setIndex(position)
       setPhase('positioning')
-    } catch {
-      setMessage('The retake could not be prepared. Retry before continuing.')
+    } catch (error) {
+      setMessage(snapshot && error instanceof ClinicalError && error.status === 403
+        ? retakeUnavailable + ' Check capture access and server settings.'
+        : 'The retake could not be prepared. Retry before continuing.')
     } finally {
       writing.current = false
       setBusy(false)
@@ -512,8 +555,14 @@ export default function AssessmentExecution({
   }
 
   function togglePause() {
-    if (!paused) freezeHold()
-    else if (ready) {
+    if (!paused) {
+      if (activeSince.current && performance.now() >= activeSince.current.deadline && currentStep) {
+        void finishStepRef.current(currentStep.duration_seconds)
+        return
+      }
+      live.cancelHold()
+      freezeHold()
+    } else if (ready) {
       setPaused(false)
     }
   }
@@ -640,7 +689,9 @@ export default function AssessmentExecution({
             <p>Detection quality: unverified · Observed detection samples: {currentResult?.detected_samples ?? 0}
               detected, {currentResult?.missing_samples ?? 0} missing.</p>
             <div className="assessment-buttons">
-              <button type="button" disabled={busy || accessLost} onClick={() => void retakeStep(index)}>Retake this assessment</button>
+              {standingRetake(currentResult.standing_measurements, experiment)
+                ? <button type="button" disabled={busy || accessLost} onClick={() => void retakeStep(index)}>Retake this assessment</button>
+                : <span>{retakeUnavailable}</span>}
               <span>{nextStep ? 'Moving to the next assessment…' : 'Opening review…'}</span>
             </div>
           </div>}
@@ -688,6 +739,7 @@ export default function AssessmentExecution({
           <p>{new Date(previousResult.recorded_at).toLocaleDateString()} · {previousResult.result.elapsed_seconds} sec</p>
           <p>Detection unverified · {unavailableReasons[previousResult.result.unavailable_reason]}</p>
           <PreviewMeasurements assessmentId={currentStep.assessment_id} angles={previousResult.result.preview_angles} />
+          <StandingSavedMeasurements result={previousResult.result} />
         </section>}
       </aside>
     </div>}
@@ -712,13 +764,16 @@ export default function AssessmentExecution({
               </dd></div>
               <div><dt>Clinical posture classification</dt><dd>Unavailable</dd></div>
             </dl>
+            <StandingSavedMeasurements result={result} />
             <label>Physiotherapist observation
               <textarea rows={3} maxLength={2000} value={result.observation}
                 disabled={execution.finalized || busy}
                 onChange={event => editObservation(position, event.target.value)} />
             </label>
             {execution.status === 'completed' && !execution.finalized && !accessLost && <div className="assessment-buttons">
-              <button type="button" disabled={busy} onClick={() => void retakeStep(position)}>Retake {assessmentName(step)}</button>
+              {standingRetake(result.standing_measurements, experiment)
+                ? <button type="button" disabled={busy} onClick={() => void retakeStep(position)}>Retake {assessmentName(step)}</button>
+                : <span>{retakeUnavailable}</span>}
             </div>}
           </article>
         })}

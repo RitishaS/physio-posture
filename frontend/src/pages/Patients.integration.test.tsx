@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
@@ -30,8 +30,11 @@ const hasLiteModel = existsSync(new URL(modelAsset('lite'), posePublic))
 const normalPoseDiagnostics = /^(Graph (successfully started running|finished closing successfully)\.|I\d{4} .* gl_context\.cc:\d+\] GL version: .+|W\d{4} .* gl_context\.cc:\d+\] OpenGL error checking is disabled|I\d{4} .* gl_context_webgl\.cc:\d+\] Successfully destroyed WebGL context with handle \d+|INFO: Created TensorFlow Lite XNNPACK delegate for CPU\.)$/
 
 // Serve an in-memory production build on a fresh origin so browser storage starts empty.
-async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
+async function serveDemo({ authenticated = true, standingOnly = false, replay = false } = {}) {
+  const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
+  const snapshotRequests: string[] = []
   const output = await build({
+    define: { 'import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID': JSON.stringify(clinicalPatientId) },
     logLevel: 'silent', build: { write: false },
     plugins: [{
       name: 'assessment-pose-test-fixture',
@@ -70,6 +73,9 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
               return {
                 detectForVideo(...frame) {
                   if ('standingFixture' in window) {
+                    if (window.varyShoulder) {
+                      window.standingFixture[12].y = .25 + (window.varyShoulder++ % 5) * .01
+                    }
                     if (window.countHoldFrames && window.standingFixture?.length) {
                       window.holdFrames++
                       if (window.holdFrames === 4 && window.stopAtFour) window.freezeStandingVideo = true
@@ -98,12 +104,11 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
     csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
     display_name: 'Avery Taylor',
   }
-  const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
   }]])
   const executionSteps = standingOnly ? ['anterior', 'posterior', 'left', 'right'].map((view, i) => ({
-    assessment_id: 'posture-' + view, sequence: i + 1, duration_seconds: i === 0 ? 15 : 3, flexibility_type: null,
+    assessment_id: 'posture-' + view, sequence: i + 1, duration_seconds: replay ? 2 : i === 0 ? 15 : 3, flexibility_type: null,
   })) : [
     { assessment_id: 'cobra', sequence: 1, duration_seconds: 2, flexibility_type: 'back-strength' },
     { assessment_id: 'posture-left', sequence: 2, duration_seconds: 1, flexibility_type: null },
@@ -114,6 +119,8 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
   let revokeCapture = false
   const executions = new Map<string, Record<string, unknown>>()
   let reportPdf: Buffer | undefined
+  let replayPreview: unknown
+  const requests: unknown[] = []
   function json(response: import('node:http').ServerResponse, value: unknown, status = 200) {
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     response.end(JSON.stringify(value))
@@ -138,6 +145,7 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
           response.writeHead(200, { 'Content-Type': 'application/pdf' })
           return response.end(reportPdf)
         }
+        if (replayPreview) return json(response, replayPreview)
         const field = (label: string, value: string) => ({ label, value })
         return json(response, { assessment_id: record.id, kind: 'full', revision: record.revision, sections: [
           { title: 'Patient information', fields: [field('Patient name', patient.full_name), field('Patient ID', patient.id)], groups: [] },
@@ -259,6 +267,11 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
       if (execution && request.method === 'GET') return json(response, execution)
       if (execution && request.method === 'PUT') {
         const payload = await body(request)
+        if (replay) requests.push(payload)
+        if (!standingOnly && JSON.stringify(payload).includes('"standing_measurements"')) {
+          snapshotRequests.push(JSON.stringify(payload))
+          if (snapshotRequests.length === 1) return json(response, { detail: 'Synthetic interruption' }, 503)
+        }
         Object.assign(execution, {
           status: payload.status,
           results: payload.results,
@@ -307,7 +320,25 @@ async function serveDemo({ authenticated = true, standingOnly = false } = {}) {
     origin: 'http://127.0.0.1:' + address.port, server, modelRequests, clinicianPassword,
     setReportPdf: (pdf: Buffer) => { reportPdf = pdf },
     revoke: () => { revokeCapture = true },
-    captureCount: () => captures.size, executions: () => [...executions.values()],
+    replaySaved() {
+      const current = [...executions.values()][0]
+      const result = spawnSync(process.platform === 'win32' ? '../.venv/Scripts/python.exe' : '../.venv/bin/python',
+        ['-m', 'pytest', '-qs', 'tests/test_assessment_execution.py::test_browser_standing_replay'], {
+          cwd: '../backend', windowsHide: true, encoding: 'utf8', timeout: 45000,
+          env: { ...process.env, PHYSIO_REPLAY_STDIN: '1' },
+          input: JSON.stringify({ id: current.id, steps: executionSteps, requests }),
+        })
+      expect(result.status, result.stderr || result.stdout).toBe(0)
+      const data = JSON.parse(result.stdout.split('REPLAY=')[1].split('\n')[0])
+      executions.clear()
+      for (const record of data.records) executions.set(record.id, { ...record, patient_id: clinicalPatientId })
+      replayPreview = data.preview
+      expect(data.pages).toBeGreaterThan(1)
+      const sizes = requests.map(request => Buffer.byteLength(JSON.stringify(request)))
+      expect(Math.max(...sizes)).toBeLessThan(4 * 8192)
+      console.info('Synthetic four-view replay', { requests: requests.length, maxBytes: Math.max(...sizes), pages: data.pages })
+    },
+    snapshotRequests, captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
 
@@ -364,6 +395,8 @@ async function connect(profile: string, origin: string, failures: string[], came
       }
     }
     if (method === 'Network.responseReceived' && params.response.status >= 400 &&
+      !(cameraTest.enabled && params.response.status === 503 &&
+        params.response.url.startsWith(origin + '/api/clinician/assessment-executions/')) &&
       !(cameraTest.revoked && params.response.status === 403 &&
         params.response.url.startsWith(origin + '/api/clinician/standing/captures/')) &&
       !(params.response.status === 401 && (params.response.url === origin + '/api/clinician/session' ||
@@ -692,6 +725,90 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
   }
 }, 90000)
 
+it.skipIf(!browser || !hasFullModel)('persists all four timed holds and reloads the saved channels', async () => {
+  const { server, origin, executions, replaySaved } = await serveDemo({ standingOnly: true, replay: true })
+  const profile = mkdtempSync(join(tmpdir(), 'physio-standing-'))
+  const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+  const failures: string[] = []
+  const cameraTest = { enabled: true, revoked: false }
+  let connection: Awaited<ReturnType<typeof connect>> | undefined
+  try {
+    connection = await connect(profile, origin, failures, cameraTest)
+    const { send } = connection
+    for (const domain of ['Page', 'Runtime', 'Network', 'DOMStorage']) await send(domain + '.enable')
+    const { evaluate, waitFor, visible, clickText, text, installCamera } = clinicalControls(send)
+    await send('Page.navigate', { url: origin + '/patients/c915e72d-4c79-4d86-b345-f9dfdd4f5c2a/assessment' })
+    await visible('#current-assessment-heading')
+    await installCamera()
+    await evaluate(`(() => {
+      const point = (x,y) => ({ x, y, z: 0, visibility: 1 })
+      const data = window.standingFixture = Array.from({length: 33}, () => point(.5,.5))
+      // Exercise real aggregation and server validation with nonconstant angles.
+      window.varyShoulder = 1
+      for (const side of [0, 1]) {
+        const x = side ? .7 : .3
+        data[7+side] = point(x,.1)
+        data[11+side] = point(x,.25)
+        data[23+side] = point(x,.5)
+        data[25+side] = point(x,.7)
+        data[27+side] = point(x,.9)
+        data[31+side] = point(x+.1,.9)
+      }
+    })()`)
+    const panel = 'document.querySelector(".standing-live-values")'
+    const ready = (count: number) => waitFor(panel + '?.querySelectorAll("li").length === ' + count +
+      ' && !' + panel + '.innerText.includes("Unavailable")')
+    await clickText('Start Camera')
+    await ready(8)
+    for (const count of [8, 8, 5, 5]) {
+      await ready(count)
+      await clickText('Start 3-second countdown')
+      await text('Timed hold complete')
+      await waitFor('!document.body.innerText.includes("Timed hold complete")')
+    }
+    await visible('.execution-review-list .standing-saved')
+    expect(await evaluate('document.querySelectorAll(".standing-saved li").length')).toBe(26)
+    await evaluate(`(() => {
+      const field = document.querySelector(".execution-review-step textarea")
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, "Synthetic review")
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await clickText('Save review')
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Approve and finalize" && !button.disabled)')
+    await clickText('Approve and finalize')
+    await visible('a[href="/patients/c915e72d-4c79-4d86-b345-f9dfdd4f5c2a/assessment"]')
+    const current = executions()[0]
+    expect(current.finalized).toBe(true)
+    const rows = current.results as import('../features/assessment/executionState').AssessmentStepResult[]
+    expect(rows[0].observation).toBe('Synthetic review')
+    expect(rows.map(row => row.standing_measurements?.measurements.length)).toEqual([8, 8, 5, 5])
+    expect(rows[0].standing_measurements!.measurements[0].quality.median_absolute_deviation).toBeGreaterThan(0)
+    expect(rows.every(row => row.standing_measurements?.measurements.every(m => m.value !== null))).toBe(true)
+    if (process.env.PHYSIO_TEST_DATABASE_URL) replaySaved()
+    await send('Page.navigate', { url: origin + '/history/' + current.id })
+    await visible('.assessment-details .standing-saved')
+    await text('Synthetic review')
+    if (process.env.PHYSIO_TEST_DATABASE_URL) {
+      await visible('.assessment-comparison-table')
+      expect(await evaluate('Array.from(document.querySelectorAll(".assessment-comparison-table tbody tr")).filter(row => row.innerText.includes("Experimental") && row.lastElementChild.textContent === "0.0\u00b0").length')).toBe(26)
+      await clickText('Preview Report')
+      await visible('.report-document')
+      await text('standing-image-plane-v1')
+      await text('Synthetic review')
+    }
+    expect(failures).toEqual([])
+  } finally {
+    server.close()
+    if (connection) {
+      connection.socket.send(JSON.stringify({ id: 99999, method: 'Browser.close' }))
+      connection.socket.close()
+    } else child.kill()
+    if (child.exitCode == null) await Promise.race([once(child, 'exit'), delay(2500)])
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
+  }
+}, 120000)
+
 it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy in Chromium', async () => {
   const { server, origin } = await serveDemo({ authenticated: false })
   const profile = mkdtempSync(join(tmpdir(), 'physio-demo-'))
@@ -949,7 +1066,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveDemo()
+  const { server, origin, executions, snapshotRequests, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveDemo()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -1154,7 +1271,10 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Pause')
     await waitFor('!' + panel + '.innerText.includes("°")')
     await clickText('Resume')
+    await text('Retry saving result')
+    await clickText('Retry saving result')
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Cervical Flexion"')
+    expect(snapshotRequests[1]).toBe(snapshotRequests[0])
     await text('Cervical ROM: Unavailable')
     expect(await evaluate('window.angleLabels')).toEqual([])
     expect(await evaluate(panel)).toBeNull()
@@ -1170,6 +1290,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Skip this assessment')
     await text('Assessment skipped')
     await visible('.execution-review-list')
+    await visible('.execution-review-list .standing-saved')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
       .toBe('3 timed holds · 1 skipped · 0 incomplete')
     expect(await evaluate('document.querySelectorAll(".execution-review-step")[1].querySelector(".execution-measurements").textContent'))
@@ -1194,7 +1315,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(postureResults[0].preview_angles).toEqual({})
     expect(postureResults[1].preview_angles.trunk).toBeGreaterThan(0)
     expect(Object.keys(postureResults[1].preview_angles)).toEqual(['trunk'])
-    expect(JSON.stringify(saved)).not.toMatch(/sharedObservationIds|standing-live|validSampleCount|ankle-included-angle|selectedAngles|observations":\[|landmarks":/)
+    expect(JSON.stringify(saved)).not.toMatch(/sharedObservationIds|standing-live|validSampleCount|timestampMs|frameSize|selectedAngles|observations":\[|landmarks":/)
+    const frozen = JSON.parse(snapshotRequests[0]).results[1].standing_measurements
+    expect(frozen).toMatchObject({ execution_id: saved[0].id, view: 'left-lateral', sequence: 2, attempt: 0 })
+    expect(frozen.measurements).toHaveLength(5)
+    expect(frozen.measurements.some((row: { value: number | null }) => row.value !== null)).toBe(true)
+    expect(postureResults[1]).toMatchObject({ standing_measurements: frozen })
     expect(postureResults[2].preview_angles).toEqual({})
     expect(postureResults[3].preview_angles).toEqual({})
     expect((saved[0].results as { elapsed_seconds: number; detected_samples: number; attempts: number }[])[0]).toMatchObject({
@@ -1226,6 +1352,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await evaluate('document.querySelector(".patient-assessment-list li a").click()')
     await visible('.assessment-details')
     await text('Reviewed note')
+    await visible('.assessment-details .standing-saved')
+    await text('standing-image-plane-v1')
     await text('No earlier assessment')
     await clickText('View Patient Profile →')
     await visible('.patient-assessment-list li')
@@ -1304,7 +1432,9 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Assessment Details')
     await text('Previous vs Current Assessment')
     await visible('.assessment-comparison-table tbody tr')
-    expect(await evaluate('Array.from(document.querySelectorAll(".assessment-comparison-table tbody td"), cell => cell.textContent)'))
+    expect(await evaluate('document.querySelectorAll(".experimental-comparison td").length')).toBe(15)
+    await text('Not recorded or incompatible')
+    expect(await evaluate('Array.from(document.querySelectorAll(".assessment-comparison-table .standard-comparison td"), cell => cell.textContent)'))
       .toEqual([expect.stringContaining(postureResults[1].preview_angles.trunk.toFixed(1).replace(/\.0$/, '') + '°'),
         'Unavailable', 'Unavailable'])
     await evaluate('document.querySelector("button.sidebar-profile-action").click()')

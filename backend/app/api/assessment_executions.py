@@ -1,3 +1,4 @@
+from os import getenv
 from typing import Annotated
 from uuid import UUID
 
@@ -49,10 +50,44 @@ def check_results(record: AssessmentExecution, payload: AssessmentExecutionUpdat
             expected.model_dump()
         ):
             raise HTTPException(status_code=422, detail="Assessment results must match the saved sequence.")
-    for previous, result in zip(record.results, payload.results, strict=True):
-        if previous["status"] in ("completed", "skipped") and result.status == "pending":
-            if result.attempts <= previous["attempts"]:
-                raise HTTPException(status_code=409, detail="Retaking a completed step requires a new attempt.")
+    pairs = list(zip(record.results, payload.results, strict=True))
+    resets = [result.sequence for previous, result in pairs if result.attempts != previous["attempts"]]
+    if len(resets) > 1:
+        raise HTTPException(status_code=409, detail="Retake one step at a time.")
+
+    for previous, result in pairs:
+        old = previous.get("standing_measurements")
+        snapshot = result.standing_measurements
+        if result.sequence in resets:
+            if (payload.status != "in_progress" or result.status != "pending"
+                    or result.attempts != previous["attempts"] + 1
+                    or result.elapsed_seconds or result.detected_samples or result.missing_samples
+                    or result.landmark_count or result.preview_angles):
+                raise HTTPException(status_code=409, detail="Retakes require a fresh next attempt.")
+            if old is not None:
+                if getenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID") != str(record.patient_id):
+                    raise HTTPException(status_code=403, detail="Standing retakes require experimental writes.")
+                if result.retake_standing_schema_version != old["schema_version"]:
+                    raise HTTPException(status_code=409, detail="Standing retakes require a compatible client.")
+            elif result.retake_standing_schema_version is not None:
+                raise HTTPException(status_code=409, detail="No saved Standing snapshot to retake.")
+            continue
+
+        if result.retake_standing_schema_version is not None:
+            raise HTTPException(status_code=409, detail="Unexpected retake acknowledgement.")
+        if old != (snapshot.model_dump() if snapshot else None):
+            if old is not None or previous["status"] != "pending" or resets:
+                raise HTTPException(status_code=409, detail="Saved Standing measurements cannot be changed.")
+            if record.status != "in_progress" or snapshot.execution_id != str(record.id):
+                raise HTTPException(status_code=409, detail="Standing measurements require a new hold.")
+            if getenv("PHYSIO_STANDING_SYNTHETIC_PATIENT_ID") != str(record.patient_id):
+                raise HTTPException(status_code=403, detail="Experimental Standing writes are disabled.")
+
+        # Reopening one step never reopens its siblings. Normalize missing legacy defaults.
+        if resets or previous["status"] != "pending":
+            stored = AssessmentStepResult.model_validate(previous).model_dump(exclude={"observation"})
+            if result.model_dump(exclude={"observation"}) != stored:
+                raise HTTPException(status_code=422, detail="Only observations may change on protected steps.")
 
 
 @router.post("", response_model=AssessmentExecutionDetails, status_code=201)
