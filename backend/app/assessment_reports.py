@@ -170,7 +170,7 @@ def build_assessment_report(
         notes = []
 
     reviewer_name = str(assessment.reviewed_by) if assessment.reviewed_by else NOT_RECORDED
-    if reviewer:
+    if reviewer is not None:
         reviewer_name = f"{reviewer.display_name} ({reviewer.email})" if reviewer.display_name else reviewer.email
     return AssessmentReport(assessment_id=assessment_id, kind=kind, revision=assessment.revision, sections=[
         ReportSection(title="Patient information", fields=[

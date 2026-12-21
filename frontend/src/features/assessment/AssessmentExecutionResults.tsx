@@ -1,3 +1,6 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
+import { clinicalApi, ClinicalError } from '../auth/clinicalApi'
 import StandingSavedMeasurements from './StandingSavedMeasurements'
 import { assessmentNames, staticPosture } from '../self-assessment/selfAssessment'
 import { measurements, standing } from './assessmentConfig'
@@ -5,7 +8,47 @@ import { availableNumber } from './assessmentComparison'
 import type { AssessmentExecution } from './executionState'
 import { cervicalAvailability, isCervical, executionView, unavailableReasons } from './executionState'
 
-export default function AssessmentExecutionResults({ execution }: { execution: AssessmentExecution }) {
+export default function AssessmentExecutionResults({ execution, onSaved, reload }: {
+  execution: AssessmentExecution
+  onSaved: (record: AssessmentExecution) => void
+  reload: () => void
+}) {
+  const editable = execution.status !== 'in_progress' && !execution.finalized
+  const [observations, setObservations] = useState<Record<number, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<number>()
+  const [notice, setNotice] = useState('')
+  const activeRequest = useRef<AbortController>(null)
+  useEffect(() => () => activeRequest.current?.abort(), [])
+
+  async function saveReview(finalized: boolean) {
+    if (!editable || activeRequest.current) return
+    const request = new AbortController()
+    activeRequest.current = request
+    setSaving(true)
+    setError(undefined)
+    setNotice('')
+    try {
+      const { csrf_token } = await clinicalApi.session(request.signal)
+      const results = execution.results.map(result => ({
+        ...result, observation: observations[result.sequence] ?? result.observation,
+      }))
+      const updated = await clinicalApi.saveAssessmentExecution(
+        execution.id, execution.revision, execution.status, results, csrf_token, finalized, request.signal,
+      )
+      if (!request.signal.aborted) {
+        onSaved(updated)
+        setObservations({})
+        setNotice(finalized ? 'Review finalized.' : 'Review saved.')
+      }
+    } catch (failure) {
+      if (!request.signal.aborted) setError(failure instanceof ClinicalError ? failure.status : 503)
+    } finally {
+      activeRequest.current = null
+      if (!request.signal.aborted) setSaving(false)
+    }
+  }
+
   return <section aria-label="Saved assessment results">
     <h2>Assessment results</h2>
     {!execution.results.length ? <p>No step results are available.</p> :
@@ -26,10 +69,33 @@ export default function AssessmentExecutionResults({ execution }: { execution: A
           {isCervical(result.assessment_id)
             ? <div><dt>Cervical ROM</dt><dd>{cervicalAvailability}</dd></div>
             : <div><dt>Image-plane preview angles</dt><dd>{savedAngles(result)}</dd></div>}
-          <div><dt>Physiotherapist observation</dt><dd>{result.observation || 'Not recorded'}</dd></div>
+          {!editable && <div><dt>Physiotherapist observation</dt><dd>{result.observation || 'Not recorded'}</dd></div>}
         </dl>
         <StandingSavedMeasurements result={result} />
+        {editable && <label className="patient-field">
+          Physiotherapist observation for step {result.sequence}
+          <textarea rows={3} maxLength={2000} disabled={saving}
+            value={observations[result.sequence] ?? result.observation}
+            onChange={event => {
+              const value = event.target.value
+              setObservations(previous => ({ ...previous, [result.sequence]: value }))
+              setNotice('')
+            }} />
+        </label>}
       </li>)}</ol>}
+    {editable && <div className="patient-actions">
+      <button className="patient-button" type="button" disabled={saving || error === 409 || !Object.keys(observations).length}
+        onClick={() => void saveReview(false)}>{saving ? 'Saving…' : 'Save review'}</button>
+      <button className="patient-button primary" type="button" disabled={saving || error === 409}
+        onClick={() => void saveReview(true)}>Approve and finalize</button>
+    </div>}
+    {notice && <p role="status">{notice}</p>}
+    {error !== undefined && <div>
+      <p role="alert">{error === 409 ? 'The saved review changed. Reload the assessment before editing.'
+        : error === 401 || error === 403 ? 'Sign in again to save this review.' : 'The review could not be saved.'}</p>
+      {error === 409 && <button type="button" className="patient-button" onClick={reload}>Reload assessment</button>}
+      {(error === 401 || error === 403) && <Link to="/login">Sign in</Link>}
+    </div>}
   </section>
 }
 

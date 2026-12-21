@@ -82,6 +82,7 @@ export type SavedAssessment = { kind: 'full'; data: AssessmentExecution } | { ki
 export function useSavedAssessment(record?: ClinicalAssessmentRecord) {
   const { id, kind, patientId } = record ?? {}
   const key = `${patientId}:${kind}:${id}`
+  const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<{ key: string; data?: SavedAssessment; error?: number }>()
 
   useEffect(() => {
@@ -96,10 +97,19 @@ export function useSavedAssessment(record?: ClinicalAssessmentRecord) {
       if (!request.signal.aborted) setState({ key, error: error instanceof ClinicalError ? error.status : 503 })
     })
     return () => request.abort()
-  }, [id, kind, patientId, key])
+  }, [id, kind, patientId, key, attempt])
 
-  return state?.key === key ? { data: state.data, error: state.error, loading: false } :
-    { loading: Boolean(id && kind && patientId) }
+  const current = state?.key === key ? state : undefined
+  return {
+    data: current?.data,
+    error: current?.error,
+    loading: !current && Boolean(id && kind && patientId),
+    reload: () => {
+      setState(undefined)
+      setAttempt(value => value + 1)
+    },
+    update: (data: SavedAssessment) => setState({ key, data }),
+  }
 }
 
 export function useClinicalAssessmentExecution(id?: string, kind?: PatientAssessment['kind']) {

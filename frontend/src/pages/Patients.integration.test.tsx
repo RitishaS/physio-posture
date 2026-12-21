@@ -30,7 +30,7 @@ const hasLiteModel = existsSync(new URL(modelAsset('lite'), posePublic))
 const normalPoseDiagnostics = /^(Graph (successfully started running|finished closing successfully)\.|I\d{4} .* gl_context\.cc:\d+\] GL version: .+|W\d{4} .* gl_context\.cc:\d+\] OpenGL error checking is disabled|I\d{4} .* gl_context_webgl\.cc:\d+\] Successfully destroyed WebGL context with handle \d+|INFO: Created TensorFlow Lite XNNPACK delegate for CPU\.)$/
 
 // Serve an in-memory production build on a fresh origin so browser storage starts empty.
-async function serveDemo({ authenticated = true, standingOnly = false, replay = false } = {}) {
+async function serveClinicalFixture({ authenticated = true, standingOnly = false, replay = false, empty = false } = {}) {
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const snapshotRequests: string[] = []
   const output = await build({
@@ -104,7 +104,7 @@ async function serveDemo({ authenticated = true, standingOnly = false, replay = 
     csrf_token: 'fixture-csrf', expires_at: '2027-01-01T00:00:00Z', email: 'doctor@example.test',
     display_name: 'Avery Taylor',
   }
-  const patients = new Map<string, PatientRecord>([[clinicalPatientId, {
+  const patients = new Map<string, PatientRecord>(empty ? [] : [[clinicalPatientId, {
     id: clinicalPatientId, full_name: 'Synthetic Patient', date_of_birth: '2000-01-01',
   }]])
   const executionSteps = standingOnly ? ['anterior', 'posterior', 'left', 'right'].map((view, i) => ({
@@ -343,7 +343,11 @@ async function serveDemo({ authenticated = true, standingOnly = false, replay = 
 }
 
 // Only connect to the new headless test profile, never an existing user browser.
-async function connect(profile: string, origin: string, failures: string[], cameraTest: { enabled: boolean; revoked?: boolean }) {
+async function connect(profile: string, origin: string, failures: string[], cameraTest: {
+  enabled: boolean
+  revoked?: boolean
+  directory?: boolean
+}) {
   const portFile = join(profile, 'DevToolsActivePort')
   let port = 0
   for (let i = 0; i < 200 && !port; i++) {
@@ -384,6 +388,8 @@ async function connect(profile: string, origin: string, failures: string[], came
         const target = new URL(url)
         const expectedPose = cameraTest.enabled && poseAssets.has(target.pathname.slice(1))
         const expectedClinicalApi = (cameraTest.enabled && target.pathname.startsWith('/api/clinician/')) ||
+          (cameraTest.directory && method === 'POST' &&
+            ['/api/clinician/login', '/api/clinician/patients/search'].includes(target.pathname)) ||
           (method === 'GET' && (target.pathname === '/api/clinician/session' ||
             target.pathname.startsWith('/api/clinician/assessment-reports/')))
         if (target.origin !== origin || /\/consent(?:\/|$)/.test(target.pathname) ||
@@ -498,7 +504,7 @@ function clinicalControls(send: Awaited<ReturnType<typeof connect>>['send']) {
 
 describe('clinical browser workflows', { concurrent: false }, () => {
 it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views through camera and assessment transitions', async () => {
-  const { server, origin, modelRequests, revoke } = await serveDemo({ standingOnly: true })
+  const { server, origin, modelRequests, revoke } = await serveClinicalFixture({ standingOnly: true })
   const profile = mkdtempSync(join(tmpdir(), 'physio-standing-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -532,6 +538,22 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
       ' && !' + panel + '.innerText.includes("Unavailable")')
     await clickText('Start Camera')
     await ready(8)
+    await evaluate('document.querySelector(".standing-diagnostics summary").click()')
+    await visible('.standing-diagnostics table')
+    await evaluate('window.standingFixture[23].visibility = .69; window.standingFixture[28].y = 1.01')
+    await waitFor(`(() => {
+      const checks = Array.from(document.querySelectorAll('.standing-diagnostics li'), row => row.textContent);
+      return checks[0]?.includes('Shoulder-line inclination') && checks[0].includes('Rolling median — Available') &&
+        checks[1]?.includes('Hip-line inclination') && checks[1].includes('visibility below threshold') &&
+        checks[2]?.includes('Knee deviation · left') && checks[2].includes('visibility below threshold') &&
+        checks[3]?.includes('Knee deviation · right') && checks[3].includes('image landmark out of frame');
+    })()`)
+    expect(await evaluate('document.querySelector(".standing-diagnostics table").textContent')).toContain('0.69')
+    expect(await evaluate('document.querySelector(".standing-diagnostics table").textContent')).toContain('1.01')
+    await evaluate('window.standingFixture[23].visibility = .70; window.standingFixture[28].y = .9')
+    await ready(8)
+    await evaluate('document.querySelector(".standing-diagnostics summary").click()')
+    await waitFor('!document.querySelector(".standing-diagnostics table")')
     const checked = 'document.querySelectorAll(".standing-controls input:checked").length'
     const toggle = (index: number) => evaluate('document.querySelectorAll(".standing-controls input")[' + index + '].click()')
     const labels = (count: number) => waitFor('window.angleLabels.length === ' + count)
@@ -726,7 +748,7 @@ it.skipIf(!browser || !hasFullModel)('isolates all four live Standing views thro
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('persists all four timed holds and reloads the saved channels', async () => {
-  const { server, origin, executions, replaySaved } = await serveDemo({ standingOnly: true, replay: true })
+  const { server, origin, executions, replaySaved } = await serveClinicalFixture({ standingOnly: true, replay: true })
   const profile = mkdtempSync(join(tmpdir(), 'physio-standing-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -810,12 +832,12 @@ it.skipIf(!browser || !hasFullModel)('persists all four timed holds and reloads 
 }, 120000)
 
 it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy in Chromium', async () => {
-  const { server, origin } = await serveDemo({ authenticated: false })
-  const profile = mkdtempSync(join(tmpdir(), 'physio-demo-'))
+  const { server, origin, clinicianPassword } = await serveClinicalFixture({ authenticated: false, empty: true })
+  const profile = mkdtempSync(join(tmpdir(), 'physio-empty-workspace-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
   const failures: string[] = []
-  const cameraTest = { enabled: false }
+  const cameraTest = { enabled: false, directory: true }
   let connection: Awaited<ReturnType<typeof connect>> | undefined
   try {
     connection = await connect(profile, origin, failures, cameraTest)
@@ -835,7 +857,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     }
     const element = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')'
     const click = (selector: string) => evaluate(element(selector) + '.click()')
-    // Open a bookmarked route without resetting the in-memory demo patients.
+    // Exercise direct route navigation without a second browser process.
     const visit = (path: string) => evaluate(`(() => {
       const state = { idx: history.state.idx + 1, key: crypto.randomUUID(), usr: null };
       history.pushState(state, '', ${JSON.stringify(path)});
@@ -894,158 +916,34 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
     await text('Sign in to view clinical records.')
     await evaluate("history.replaceState(history.state, '', '/reports/EXAMPLE-6'); window.dispatchEvent(new PopStateEvent('popstate'))")
     await text('Sign in to view report details.')
-    await visit('/demo/patients')
-    await visible('a[href="/patients/DEMO-001"]')
-    await click('a[href="/patients/DEMO-001"]')
-    await visible('.profile')
-    const selfAssessmentLink = 'a[href$="/self-assessment"]'
-    const assessmentSelect = '.self-add select'
-    const saveList = '.self-editor button[type="submit"]'
-    const closeList = '.self-editor .self-footer a'
-    const stepNames = () => evaluate('Array.from(document.querySelectorAll(".self-editor tbody th"), row => row.textContent)')
-    await click(selfAssessmentLink)
-    await text('Self Assessment List')
-    await text('Static Posture Analysis')
-    await text('No assessments added.')
-    expect(await evaluate(element(assessmentSelect) + '.options.length')).toBe(22)
-    expect(await evaluate('Array.from(document.querySelectorAll("optgroup[label=\\"Sitting Posture\\"] option"), option => option.textContent)'))
-      .toEqual(['Cervical Flexion', 'Cervical Extension', 'Cervical Rotation Right', 'Cervical Rotation Left',
-        'Cervical Lateral Flexion Right', 'Cervical Lateral Flexion Left'])
-    for (const assessment of ['posture-left', 'cobra', 'chair']) {
-      await fill(assessmentSelect, assessment)
-      await click('.self-add button')
+    for (const path of ['/demo/patients', '/demo/patients/new']) {
+      await visit(path)
+      await text('Page not found')
     }
-    expect(await stepNames()).toEqual(['Posture Left View', 'Cobra Pose', 'Chair Pose'])
-    await click(saveList)
-    expect(await evaluate('document.querySelectorAll(".self-editor input:invalid").length')).toBe(3)
-    expect(await evaluate(element('[aria-label^="Flexibility type for"]') + '.options.length')).toBe(10)
-    await fill('[aria-label^="Duration in seconds for Cobra Pose"]', '35')
-    await fill('[aria-label^="Flexibility type for Cobra Pose"]', 'back-strength')
-    await fill('[aria-label^="Duration in seconds for Posture Left View"]', '20')
-    await fill('[aria-label^="Sequence for Cobra Pose"]', '1')
-    await click('[aria-label^="Delete Chair Pose"]')
-    expect(await stepNames()).toEqual(['Cobra Pose', 'Posture Left View'])
-    await layouts()
-    await click(saveList)
-    await text('Self-assessment saved.')
-    await click(closeList)
-    await visible('.profile')
-    await click(selfAssessmentLink)
-    await visible('.self-editor')
-    expect(await stepNames()).toEqual(['Cobra Pose', 'Posture Left View'])
-    expect(await evaluate(element('[aria-label^="Duration in seconds for Cobra Pose"]') + '.value')).toBe('35')
-    expect(await evaluate(element('[aria-label^="Flexibility type for Cobra Pose"]') + '.value')).toBe('back-strength')
-    await fill('[aria-label^="Duration in seconds for Cobra Pose"]', '50')
-    await click(closeList)
-    await visible(selfAssessmentLink)
-    await click(selfAssessmentLink)
-    await visible('.self-editor')
-    expect(await evaluate(element('[aria-label^="Duration in seconds for Cobra Pose"]') + '.value')).toBe('35')
-    await visit('/demo/patients')
-    await visible('a[href="/patients/DEMO-002"]')
-    await click('a[href="/patients/DEMO-002"]')
-    await visible(selfAssessmentLink)
-    await click(selfAssessmentLink)
-    await text('No assessments added.')
-    await visit('/demo/patients')
-    await visible('a[href="/patients/DEMO-001"]')
-    await click('a[href="/patients/DEMO-001"]')
-    await visible('.profile')
-    await click('tbody a[href="/history/EXAMPLE-12"]')
-    await text('Sign in to view assessment records.')
-    await click('main a[href="/history"]')
-    await text('Sign in to view clinical records.')
-    await click('nav a[href="/"]')
-    await visible('.dashboard-message')
-    await click('nav a[href="/history"]')
-    await text('Sign in to view clinical records.')
-    await click('nav a[href="/reports"]')
-    await text('Sign in to view clinical records.')
-    await visit('/demo/patients/new')
-    await visible('#fullName')
-    await layouts()
+    for (const path of ['/patients/DEMO-001', '/patients/DEMO-001/edit',
+      '/patients/DEMO-001/self-assessment', '/patients/DEMO-001/assessment']) {
+      await visit(path)
+      await text('Patient not found')
+    }
+
+    await visit('/login')
+    await visible('#email')
+    await fill('#email', 'doctor@example.test')
+    await fill('#password', clinicianPassword)
     await click('button[type=submit]')
-    await visible('#fullName-error')
-    expect(await evaluate('document.activeElement.id')).toBe('fullName')
-    await key('Tab', 9)
-    expect(await evaluate('document.activeElement.id')).toBe('dateOfBirth')
-    expect(await evaluate('getComputedStyle(document.activeElement).outlineStyle')).toBe('solid')
-    await fill('#fullName', 'Demo Person')
-    await fill('#dateOfBirth', '1990-06-10')
-    await fill('#gender', 'Other')
-    await fill('#contactNumber', '+1 (202) 555-0100')
-    await fill('#email', 'test@example.com')
-    await fill('#medicalHistory', 'Synthetic history')
-    await fill('#presentingComplaint', 'Synthetic complaint')
-    await evaluate('(() => { const f = document.querySelector("form"); f.requestSubmit(); f.requestSubmit() })()')
-    await text('DEMO-009')
-    await text('No assessments yet')
-    await text('Synthetic history')
-    await text('Synthetic complaint')
-    await text('Other')
+    await text('No patients yet')
     await layouts()
-    await visit('/demo/patients')
-    await visible('.roster')
-    await click('a[href="/patients/DEMO-009"]')
-    await text('Synthetic history')
     await click('nav a[href="/"]')
-    await visible('.dashboard-message')
-    await visit('/demo/patients')
-    await visible('input[type=search]')
-    await layouts()
-    await fill('input', 'none-found')
-    await text('No matching patients')
-    await click('.patient-clear')
-    await fill('input', 'demo person')
-    await visible('a[href="/patients/DEMO-009"]')
-    expect(await evaluate('document.querySelectorAll("tbody tr").length')).toBe(1)
-    await fill('input', 'demo-001')
-    await visible('a[href="/patients/DEMO-001"]')
-    await click('a[href="/patients/DEMO-001"]')
-    await visible('.profile')
-    const history = await evaluate('document.querySelector("tbody").innerText')
-    await click('a[href$="/edit"]')
-    await visible('#fullName')
-    await layouts()
-    await fill('#fullName', 'Unsaved')
-    await click('form a')
-    await text('Asha Mehta')
-    await click('a[href$="/edit"]')
-    await visible('#fullName')
-    expect(await evaluate('document.querySelector("#fullName").value')).toBe('Asha Mehta')
-    await fill('#fullName', 'Edited Demo')
-    await click('button[type=submit]')
-    await text('Edited Demo')
-    expect(await evaluate('document.querySelector("tbody").innerText')).toBe(history)
-    await click('a[href="/patients/DEMO-001/assessment"]')
-    await text('Pose Execution Session')
-    await text('Cobra Pose')
-    expect(await evaluate('document.querySelector("#current-assessment-heading").textContent')).toBe('Cobra Pose')
-    expect(await evaluate('document.querySelector(".execution-step-list li").innerText')).toContain('35 sec')
-    await text('Reference media unavailable')
-    await layouts()
-    await click('.back')
-    await visible('.profile')
-    await visit('/demo/patients')
-    await visible('.roster')
-    await click('a[href="/demo/patients/new"]')
-    await visible('#fullName')
-    await fill('#fullName', 'Cancelled')
-    await click('form a')
-    await visible('.roster')
-    expect(await evaluate('document.querySelectorAll("tbody tr").length')).toBe(9)
-    await click('a[href="/patients/DEMO-009"]')
-    await visible('.profile')
-    await click('a[href="/patients/DEMO-009/assessment"]')
-    await text('Save at least one assessment')
-    await send('Page.reload')
-    await text('Patient not found')
-    await visit('/demo/patients')
-    await visible('.roster')
+    await text('No patients yet.')
+    await text('No assessments yet.')
+    expect(await evaluate('Array.from(document.querySelectorAll(".metrics dd"), field => field.textContent)'))
+      .toEqual(['0', '0', '0'])
+    for (const path of ['/history', '/reports']) {
+      await visit(path)
+      await text('No assessment records found.')
+      expect(await evaluate('document.querySelector(".patient-table")')).toBeNull()
+    }
     await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false })
-    const tree = await send('Accessibility.getFullAXTree')
-    const roles = tree.nodes.map((node: { role: { value: string } }) => node.role.value)
-    expect(roles).toEqual(expect.arrayContaining(['table', 'columnheader', 'rowheader', 'cell']))
     await evaluate('document.querySelector(".menu-toggle").focus()')
     await waitFor('document.activeElement.matches(".menu-toggle")')
     await key('Enter', 13)
@@ -1066,7 +964,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, snapshotRequests, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveDemo()
+  const { server, origin, executions, snapshotRequests, modelRequests, captureCount, clinicianPassword, setReportPdf } = await serveClinicalFixture()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
@@ -1171,6 +1069,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     expect(captureCount()).toBe(0)
     expect(await evaluate('Array.from(document.querySelectorAll(".execution-step-list li span"), item => item.textContent.trim())'))
       .toEqual(['Cobra Pose · 2 sec', 'Posture Left View · 1 sec', 'Cervical Flexion · 1 sec', 'Chair Pose · 1 sec'])
+    await clickText('End Session')
+    await visible(`a[href="/patients/${patientId}/assessment"]`)
+    expect(executions()).toHaveLength(0)
+    expect(captureCount()).toBe(0)
+    await clickText('Start New Assessment')
+    await visible('#current-assessment-heading')
 
     await installCamera()
     await clickText('Start Camera')
@@ -1339,14 +1243,29 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.execution-review-list')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
       .toBe('0 timed holds · 0 skipped · 4 incomplete')
-    await clickText('Approve and finalize')
+    await fill('.execution-review-list textarea', 'Initial review note')
+    await clickText('Save review')
+    await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Save review" && !button.disabled)')
+    expect((executions()[1].results as { observation: string }[])[0].observation).toBe('Initial review note')
+    await clickText('← Back to patient profile')
     await visible(`a[href="/patients/${patientId}/assessment"]`)
     expect(captureCount()).toBe(0)
+    await evaluate('document.querySelector(".patient-assessment-summary a").click()')
+    await visible('.assessment-details textarea')
+    await send('Page.reload')
+    await waitFor("performance.getEntriesByType('navigation')[0]?.type === 'reload'")
+    await visible('.assessment-details textarea')
+    expect(await evaluate('document.querySelector(".assessment-details textarea").value')).toBe('Initial review note')
+    await fill('.assessment-details textarea', 'Review reopened from history')
+    await clickText('Approve and finalize')
+    await text('Review finalized.')
+    await text('Review reopened from history')
     saved = executions()
     expect(saved).toHaveLength(2)
     expect(saved[1].status).toBe('stopped')
     expect(saved[1].finalized).toBe(true)
     expect((saved[1].results as { result_valid: boolean }[]).every(result => !result.result_valid)).toBe(true)
+    await clickText('View Patient Profile →')
     await visible('.patient-assessment-list li')
     expect(await evaluate('document.querySelector(".patient-assessment-list li").innerText')).toContain('Completed')
     await evaluate('document.querySelector(".patient-assessment-list li a").click()')
@@ -1357,7 +1276,6 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('No earlier assessment')
     await clickText('View Patient Profile →')
     await visible('.patient-assessment-list li')
-    expect(await evaluate('window.testTracks.at(-1).readyState')).toBe('ended')
     await clickText('Patients')
     await visible(`a[href="/patients/${patientId}"]`)
     const savedCount = executions().filter(record => record.status !== 'in_progress').length

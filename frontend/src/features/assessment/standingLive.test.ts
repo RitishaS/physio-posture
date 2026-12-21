@@ -149,6 +149,67 @@ describe('Standing inference lifecycle', () => {
     expect(live.snapshot().filter(v => v !== null)).toHaveLength(6)
   })
 
+  it('reports Anterior hip and each knee failure from the checked frame while shoulders stay available', () => {
+    const { live, sample, pose } = harness('posture-anterior')
+    const close = live.subscribeDiagnostics(() => {})
+    pose.landmarks[23].visibility = .69
+    pose.landmarks[28].y = 1.01
+    sample(5)
+    live.refresh()
+
+    const diagnostic = live.diagnosticSnapshot()!
+    expect(diagnostic.measurements.map(({ frame, medianAvailable }) =>
+      [frame.observationId, frame.side, frame.reason, medianAvailable])).toEqual([
+      ['A05', 'bilateral', null, true],
+      ['A10', 'bilateral', 'visibility-below-threshold', false],
+      ['A11', 'left', 'visibility-below-threshold', false],
+      ['A11', 'right', 'image-landmark-out-of-frame', false],
+    ])
+    expect(diagnostic.points).toEqual(expect.arrayContaining([
+      { side: 'left', landmark: 'hip', x: .3, y: .5, visibility: .69 },
+      { side: 'right', landmark: 'ankle', x: .7, y: 1.01, visibility: 1 },
+    ]))
+
+    pose.landmarks[23].visibility = .70
+    pose.landmarks[28].y = .9
+    sample(5)
+    live.refresh()
+    expect(live.diagnosticSnapshot()?.measurements.every(row => row.medianAvailable)).toBe(true)
+    expect(live.diagnosticSnapshot()?.measurements.find(row =>
+      row.frame.observationId === 'A10')?.frame.value).toBe(0)
+    close()
+    expect(live.diagnosticSnapshot()).toBeUndefined()
+    sample()
+    live.refresh()
+    expect(live.diagnosticSnapshot()).toBeUndefined()
+  })
+
+  it('distinguishes passing Anterior frame checks from a rolling window with too few valid frames', () => {
+    const { live, sample, pose, advance, time } = harness('posture-anterior')
+    const close = live.subscribeDiagnostics(() => {})
+    pose.landmarks[23].visibility = .1
+    pose.landmarks[24].visibility = .1
+    sample(4)
+    pose.landmarks[23].visibility = .70
+    pose.landmarks[24].visibility = .70
+    sample()
+    live.refresh()
+
+    const rows = live.diagnosticSnapshot()!.measurements
+    expect(rows[0].medianAvailable).toBe(true)
+    for (const row of rows.slice(1)) {
+      expect(row.frame.reason).toBeNull()
+      expect(row.medianAvailable).toBe(false)
+      expect(row.rolling).toMatchObject({
+        reason: 'insufficient-valid-samples', validSampleCount: 1, totalSampleCount: 5,
+      })
+    }
+    advance()
+    live.begin(640, 480)!(undefined, time())
+    expect(live.diagnosticSnapshot()).toBeUndefined()
+    close()
+  })
+
   it('requires five fresh samples after full loss and expires without any incoming frames', () => {
     const { live, sample, advance, time } = harness()
     sample(5)

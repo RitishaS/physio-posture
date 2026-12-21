@@ -31,16 +31,16 @@ const retakeUnavailable = 'Retaking saved Standing measurements requires a compa
 const CAPTURE_RECHECK_MS = 10_000
 
 export default function AssessmentExecution({
-  patient, config, clinical,
+  patient, config, csrf,
 }: {
   patient: Pick<ClinicalPatient, 'id' | 'full_name'>
   config: SelfAssessmentConfig
-  clinical?: { csrf: string }
+  csrf: string
 }) {
   const navigate = useNavigate()
   const [execution, setExecution] = useState<AssessmentExecutionRecord | undefined>(undefined)
   const frozenStep = useRef<AssessmentStepResult | undefined>(undefined)
-  const experiment = !!clinical && patient.id === import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID
+  const experiment = patient.id === import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID
   const executionRef = useRef<AssessmentExecutionRecord | undefined>(undefined)
   const [results, setResults] = useState(() => initialExecutionResults(config.steps))
   const resultsRef = useRef(results)
@@ -115,13 +115,12 @@ export default function AssessmentExecution({
     [showLandmarks])
   const ready = cameraLive && personDetected && foreground && !accessLost && !ending
   const reviewing = phase === 'review'
-  const csrf = clinical?.csrf
 
   const closeCapture = useCallback(() => {
     const current = captureRef.current
     captureRef.current = undefined
     setCapture(undefined)
-    if (current && csrf) void clinicalApi.closeCapture(current.id, csrf).catch(() => undefined)
+    if (current) void clinicalApi.closeCapture(current.id, csrf).catch(() => undefined)
   }, [csrf])
 
   const endCameraAccess = useCallback(() => {
@@ -138,7 +137,7 @@ export default function AssessmentExecution({
     mounted.current = true
     return () => {
       mounted.current = false
-      if (csrf && captureRef.current) {
+      if (captureRef.current) {
         void clinicalApi.closeCapture(captureRef.current.id, csrf).catch(() => undefined)
       }
     }
@@ -153,15 +152,14 @@ export default function AssessmentExecution({
     return () => document.removeEventListener('visibilitychange', visibility)
   }, [live])
 
-  const clinicalPatientId = clinical ? patient.id : undefined
   useEffect(() => {
-    if (!clinicalPatientId || !assessmentId || reviewing) return
+    if (!assessmentId || reviewing) return
     const request = new AbortController()
-    void clinicalApi.previousPoseResult(clinicalPatientId, assessmentId, staticPosture.category, request.signal)
+    void clinicalApi.previousPoseResult(patient.id, assessmentId, staticPosture.category, request.signal)
       .then(value => { if (!request.signal.aborted) setPrevious({ id: assessmentId, value }) })
       .catch(() => { if (!request.signal.aborted) setPrevious(undefined) })
     return () => request.abort()
-  }, [clinicalPatientId, assessmentId, reviewing])
+  }, [patient.id, assessmentId, reviewing])
 
   useEffect(() => {
     if (!capture || reviewing || accessLost || ending) return
@@ -213,9 +211,9 @@ export default function AssessmentExecution({
   ) => {
     const current = executionRef.current
     if (!current) throw new Error('Assessment session is not ready to save.')
-    const saved = csrf ? await clinicalApi.saveAssessmentExecution(
+    const saved = await clinicalApi.saveAssessmentExecution(
       current.id, current.revision, status, nextResults, csrf, finalized,
-    ) : { ...current, revision: current.revision + 1, status, results: nextResults, finalized }
+    )
     executionRef.current = saved
     resultsRef.current = saved.results
     setExecution(saved)
@@ -378,24 +376,14 @@ export default function AssessmentExecution({
     if (executionRef.current) return executionRef.current
     requestIds.current ??= { capture: window.crypto.randomUUID(), execution: window.crypto.randomUUID() }
     const ids = requestIds.current
-    const now = new Date().toISOString()
-    let started: AssessmentExecutionRecord
-    if (csrf) {
-      const opened = captureRef.current ?? await clinicalApi.openAssessmentCapture(ids.capture, patient.id, csrf)
-      if (!mounted.current || signal?.aborted) {
-        await clinicalApi.closeCapture(opened.id, csrf)
-        throw new Error('Assessment start interrupted.')
-      }
-      captureRef.current = opened
-      setCapture(opened)
-      started = await clinicalApi.startAssessmentExecution(ids.execution, patient.id, opened.id, staticPosture.category, csrf)
-    } else {
-      started = {
-        id: ids.execution, patient_id: patient.id, category: staticPosture.category, config_revision: config.revision,
-        steps: config.steps, results: initialExecutionResults(config.steps), status: 'in_progress', revision: 0,
-        created_at: now, updated_at: now, finalized: false, reviewed_by: null,
-      }
+    const opened = captureRef.current ?? await clinicalApi.openAssessmentCapture(ids.capture, patient.id, csrf)
+    if (!mounted.current || signal?.aborted) {
+      await clinicalApi.closeCapture(opened.id, csrf)
+      throw new Error('Assessment start interrupted.')
     }
+    captureRef.current = opened
+    setCapture(opened)
+    const started = await clinicalApi.startAssessmentExecution(ids.execution, patient.id, opened.id, staticPosture.category, csrf)
     if (!mounted.current || signal?.aborted) throw new Error('Assessment start interrupted.')
     executionRef.current = started
     resultsRef.current = started.results
@@ -471,13 +459,18 @@ export default function AssessmentExecution({
 
   async function stopSession() {
     if (writing.current || !currentStep) return
+    const current = executionRef.current
+    if (!current) {
+      closeCapture()
+      navigate('/patients/' + patient.id)
+      return
+    }
     writing.current = true
     completionStarted.current = true
     if (phase === 'performing') freezeHold()
     setEnding(true)
     setBusy(true)
     try {
-      const current = await beginSession()
       const next = [...current.results]
       if (phase === 'performing' && !accessLost) {
         next[index] = {
@@ -576,9 +569,9 @@ export default function AssessmentExecution({
     try {
       await save(resultsRef.current, current.status, finalized)
       if (finalized) {
-        if (captureRef.current && csrf) await clinicalApi.closeCapture(captureRef.current.id, csrf).catch(() => undefined)
+        if (captureRef.current) await clinicalApi.closeCapture(captureRef.current.id, csrf).catch(() => undefined)
         captureRef.current = undefined
-        if (clinical) navigate('/patients/' + patient.id)
+        navigate('/patients/' + patient.id)
       }
     } catch (error) {
       setMessage(error instanceof ClinicalError && error.status === 409
@@ -602,7 +595,6 @@ export default function AssessmentExecution({
       <Link className="back" to={'/patients/' + patient.id}>← Back to patient profile</Link>
       <h1>Pose Execution Session</h1>
       <p>{patient.full_name} · {staticPosture.name}</p>
-      {!clinical && <p className="execution-warning">Demo session. Results reset when you leave.</p>}
     </header>
 
     {message && <p role="alert">{message}</p>}
@@ -786,11 +778,11 @@ export default function AssessmentExecution({
           {busy ? 'Saving…' : 'Save review'}
         </button>
         <button type="button" disabled={busy || execution.finalized} onClick={() => void saveReview(true)}>
-          {clinical ? 'Approve and finalize' : 'Finish demo review'}
+          Approve and finalize
         </button>
         {execution.finalized && <Link to={'/patients/' + patient.id}>Return to patient profile</Link>}
       </div>
-      {execution.finalized && <p role="status">{clinical ? 'Review finalized by the signed-in clinician.' : 'Demo review complete.'}</p>}
+      {execution.finalized && <p role="status">Review finalized by the signed-in clinician.</p>}
     </section>}
   </div>
 }

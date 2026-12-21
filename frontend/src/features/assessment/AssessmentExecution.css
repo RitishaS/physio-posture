@@ -159,6 +159,12 @@
   padding-block: var(--space-2);
 }
 .standing-live-values strong { font-variant-numeric: tabular-nums; font-weight: 600; margin-left: auto; }
+.standing-diagnostics { margin-top: var(--space-3); font-size: .875rem; }
+.standing-diagnostics summary { cursor: pointer; font-weight: 600; }
+.standing-diagnostics-table { overflow-x: auto; }
+.standing-diagnostics table { border-collapse: collapse; width: 100%; text-align: left; }
+.standing-diagnostics :is(th, td) { padding: .25rem; border-bottom: 1px solid var(--color-border); }
+.standing-diagnostics td { font-variant-numeric: tabular-nums; }
 .execution-position-status { margin-block: var(--space-4) var(--space-2); }
 .execution-controls { margin-top: var(--space-4); }
 .execution-camera .execution-primary-button:enabled { background: var(--color-primary); color: var(--color-on-primary); }

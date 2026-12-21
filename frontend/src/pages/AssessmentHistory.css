@@ -20,15 +20,6 @@
 .assessment-comparison label { max-width: 26rem; margin-block: .75rem; }
 .assessment-comparison-table { overflow-x: auto; margin-top: .75rem; }
 .assessment-details button:disabled { cursor: not-allowed; color: var(--muted); background: var(--color-beige); }
-.demo-review {
-  margin-block: var(--gap);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: .75rem;
-}
-.demo-review #review-heading { font-size: 1.25rem; }
-.demo-review #review-heading:focus { outline: 2px solid var(--color-focus); outline-offset: 3px; }
-.demo-review .patient-notice { color: var(--color-text-primary); }
 .review-summary {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -54,8 +45,7 @@
 .review-summary :is(th, td) { padding: .5rem .35rem; }
 .review-summary thead { background: var(--color-primary-soft); }
 .review-summary tbody tr { border-top: 1px solid var(--color-border); }
-.demo-review .patient-field { margin: 0; }
-.demo-review textarea {
+.assessment-details textarea {
   display: block;
   width: 100%;
   min-width: 0;
@@ -66,8 +56,7 @@
   color: var(--color-text-primary);
   font-size: 1rem;
 }
-.demo-review textarea:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
-.demo-review small { color: var(--secondary); font-size: .8125rem; }
+.assessment-details textarea:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
 @media (max-width: 999px) {
   .review-summary { grid-template-columns: minmax(0, 1fr); }
 }

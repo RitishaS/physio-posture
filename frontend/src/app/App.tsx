@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import AppRoutes from './routes'
-import DemoDataProvider from '../features/demo/DemoDataProvider'
 
 export default function App() {
   const { pathname } = useLocation()
@@ -12,5 +11,5 @@ export default function App() {
     if (previousPath.current !== pathname) main?.focus()
     previousPath.current = pathname
   }, [pathname])
-  return <DemoDataProvider><AppRoutes /></DemoDataProvider>
+  return <AppRoutes />
 }

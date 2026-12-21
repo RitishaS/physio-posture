@@ -369,7 +369,16 @@ def test_review_after_camera_close_and_previous_pose_result(execution_client):
     assert ended.status_code == 200, ended.text
     assert client.put(path, json=payload).json() == ended.json()
     assert client.get(previous, params=params).json() is None
+    report_path = f"/api/clinician/assessment-reports/{execution_id}"
+    pending_report = client.get(report_path, params={"kind": "full"})
+    assert pending_report.status_code == 200, pending_report.text
+    review = next(section for section in pending_report.json()["sections"] if section["title"] == "Clinical review")
+    assert {"label": "Final approval by", "value": "Not recorded"} in review["fields"]
+    pending_pdf = client.get(report_path + "/pdf", params={"kind": "full", "revision": ended.json()["revision"]})
+    assert pending_pdf.status_code == 200
+    assert pending_pdf.content.startswith(b"%PDF-")
     assert client.delete(f"/api/clinician/standing/captures/{capture_id}").status_code == 204
+    assert client.get(f"/api/clinician/standing/captures/{capture_id}").status_code == 404
 
     edited = deepcopy(outcomes)
     edited[0]["detected_samples"] = 7
@@ -382,6 +391,33 @@ def test_review_after_camera_close_and_previous_pose_result(execution_client):
     assert client.get(previous, params=params).json()["result"] == outcomes[0]
     assert client.get(previous, params={**params, "assessment_id": "posture-left"}).json() is None
     assert client.get(previous, params={**params, "patient_id": str(uuid4())}).status_code == 404
+
+
+def test_pending_review_can_be_reopened_in_new_application(execution_client, postgres):
+    client, _, patient_id, capture_id = execution_client
+    execution_id = str(uuid4())
+    path = f"{ROOT}/{execution_id}"
+    started = client.post(ROOT, json={"execution_id": execution_id, "patient_id": str(patient_id),
+                                     "capture_id": str(capture_id)})
+    outcomes = started.json()["results"]
+    outcomes[0]["observation"] = "Draft observation"
+    stopped = client.put(path, json={"revision": 0, "status": "stopped", "results": outcomes})
+    assert stopped.status_code == 200, stopped.text
+    assert client.delete(f"/api/clinician/standing/captures/{capture_id}").status_code == 204
+
+    postgres.dispose()
+    application = create_app(engine=postgres)
+    application.dependency_overrides[current_clinician] = client.app.dependency_overrides[current_clinician]
+    with TestClient(application) as reopened:
+        record = reopened.get(path).json()
+        assert record == stopped.json()
+        record["results"][0]["observation"] = "Reopened observation"
+        finalized = reopened.put(path, json={
+            "revision": record["revision"], "status": "stopped", "results": record["results"], "finalized": True,
+        })
+        assert finalized.status_code == 200, finalized.text
+        assert reopened.get(path).json() == finalized.json()
+        assert finalized.json()["results"][0]["observation"] == "Reopened observation"
 
 
 def test_session_can_end_with_already_saved_results_after_capture_closes(execution_client):

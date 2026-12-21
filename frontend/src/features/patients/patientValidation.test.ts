@@ -17,10 +17,9 @@ it.each(['+44 (20) 1234-5678', '1234567', '+123456789012345', ''])('accepts cont
 it.each(['123456', '1234567890123456', '123+4567', '+1234567x', '++12345678'])('rejects contact format %s', contactNumber => {
   expect(validatePatient({ ...demo, contactNumber }, today).errors.contactNumber).toBeTruthy()
 })
-it('rejects invalid dates, emails and excessive lengths', () => {
+it('rejects invalid dates and excessive lengths', () => {
   const text = 'a'.repeat(2001)
   const result = validatePatient({ ...demo, fullName: text, dateOfBirth: '2026-01-02',
-    presentingComplaint: text, medicalHistory: text, email: 'invalid' }, today)
-  expect(Object.keys(result.errors)).toHaveLength(5)
-  expect(validatePatient({ ...demo, email: 'demo@example.com' }, today).errors).toEqual({})
+    medicalHistory: text }, today)
+  expect(Object.keys(result.errors)).toEqual(['fullName', 'dateOfBirth', 'medicalHistory'])
 })

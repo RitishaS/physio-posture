@@ -149,7 +149,7 @@ export default function CameraPreview({
       <div><dt>Detection FPS</dt><dd>{diagnostics?.fps ? diagnostics.fps.toFixed(1) : '—'}</dd></div>
       <div><dt>Mean inference time</dt><dd>{latency === undefined ? '—' : `${latency.toFixed(1)} ms`}</dd></div>
     </dl>
-    <p id="camera-help">{help ?? (enabled ? 'For consenting non-patient testing. Video stays in this browser.' : 'Select a demo patient to start the camera preview.')}</p>
+    <p id="camera-help">{help ?? 'Video stays in this browser.'}</p>
     {camera.status === 'error' && <p role="alert">{camera.message}</p>}
     {onCompare && <div className="standing-capture">
       <div className="assessment-buttons"><button type="button" disabled={!live || !diagnostics?.personDetected} onClick={() => {

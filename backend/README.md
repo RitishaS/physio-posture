@@ -18,9 +18,23 @@ Set-Location backend
 
 The Vite development and preview servers proxy `/api/` on the frontend's origin to `http://127.0.0.1:8000`. Set `PHYSIO_DEV_API_TARGET` in `frontend/.env.local` or the frontend process environment if the API uses another port. Sign in at `/login` and start assessments from the patient profile.
 
+## Serve the clinic on a Windows workstation
+
+Use a certificate trusted by the clinician's browser for the hostname they will open. Keep its private key outside the frontend build and out of Git. Build the frontend from the repository root and start the clinic using the existing `DATABASE_URL`:
+
+```powershell
+npm.cmd --prefix frontend run build
+Set-Location backend
+..\.venv\Scripts\python.exe -m uvicorn app.clinic:create_clinic_app --factory --host 127.0.0.1 --port 8443 --no-proxy-headers --ssl-certfile $clinicCertificatePath --ssl-keyfile $clinicPrivateKeyPath
+```
+
+Set `$clinicCertificatePath` and `$clinicPrivateKeyPath` to the approved PEM files before starting the command. For a certificate issued to `localhost`, open `https://localhost:8443/login`. FastAPI serves the built frontend, pose assets and API at that address. [Uvicorn TLS settings](https://uvicorn.dev/settings/#https)
+
+If you also run Vite over HTTP on the same workstation, set `VITE_PHYSIO_CLINIC_HTTPS_ORIGIN=https://localhost:8443` in `frontend/.env.local` so its sign-in page links to the HTTPS clinic before asking for credentials.
+
 ## Clinician access and camera use
 
-After migrating, an administrator provisions clinician accounts from `backend/` with `..\.venv\Scripts\python.exe -m app.provision_clinician`. The command prompts for an email, optional username, and password. It stores an Argon2id password hash. The sidebar shows the saved username and email after sign-in. For accounts without a saved username, the sidebar uses the part of the email before the @. Use test accounts and synthetic patients during development.
+After migrating, an administrator provisions clinician accounts from `backend/` with `..\.venv\Scripts\python.exe -m app.provision_clinician`. The command prompts for an email, optional username, and password. It stores an Argon2id password hash. The sidebar shows the saved username and email after sign-in. For accounts without a saved username, the sidebar uses the part of the email before the @.
 
 - Serve the clinician flow over HTTPS. For an isolated local test, set `PHYSIO_ALLOW_HTTP_LOOPBACK=1` in the backend process environment. The service limits that exception to loopback. The cookie is HttpOnly and SameSite Strict, and HTTPS uses Secure cookies. The server stores only the token hash. Sessions expire after eight hours and logout revokes them. Unsafe requests require the same origin and the session's CSRF header.
 - The login attempt limit is in memory, with ten attempts per minute per peer. A deployment with multiple workers or a reverse proxy needs its own shared rate limiting and trusted proxy configuration. See the [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) and [CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
@@ -42,7 +56,13 @@ After migrating, an administrator provisions clinician accounts from `backend/` 
 - The `0004_assessment_executions` migration adds the session table. Apply `alembic upgrade head` before using the execution route. Final approval stores the authenticated reviewer; finalized records cannot be changed.
 - Add approved reference assets to `shared/public/references/`. In `app/schemas/static_posture_catalog.json`, each pose accepts optional `instructions` and `approvedReference` fields. Set `approvedReference.image` and `approvedReference.video` to the deployed same-origin asset paths, such as `/references/cobra.jpg` and `/references/cobra.webm`. Use `approvedReference.captions` for an optional WebVTT track. When no asset is configured, the workspace shows a placeholder. The holding duration comes from the patient's saved sequence.
 
+## Clinical records
+
+The clinical app starts with an empty patient directory. PostgreSQL stores patient details, assessment plans, saved measurements, and clinician reviews. Dashboard and History read those records. Comparisons and report previews or PDFs are generated from the saved records when requested. A clinician can reopen and finalize a saved pending review from Assessment History after the camera session has ended.
+
 ## Verify
+
+Keep test accounts and fixtures in the disposable PostgreSQL test environment.
 
 From `backend/`:
 

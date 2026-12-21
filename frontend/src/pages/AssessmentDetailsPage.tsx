@@ -27,6 +27,7 @@ export default function AssessmentDetailsPage() {
   </div>
 
   const { patient, record } = details
+  const finalized = saved.data?.data.finalized ?? record.finalized
   return <div className="patients assessment-details">
     <div className="patient-bar">{back}
       <Link to={'/patients/' + patient.id}>View Patient Profile →</Link>
@@ -40,14 +41,21 @@ export default function AssessmentDetailsPage() {
         <div><dt>Recorded date and time</dt><dd>
           <time dateTime={record.recorded_at}>{formatRecordedTime(record.recorded_at)}</time>
         </dd></div>
-        <div><dt>Status</dt><dd>{historyStatuses[historyStatus(record)]}</dd></div>
-        <div><dt>Review</dt><dd>{record.finalized ? 'Finalized' : 'Pending'}</dd></div>
+        <div><dt>Status</dt><dd>{historyStatuses[historyStatus({ ...record, finalized })]}</dd></div>
+        <div><dt>Review</dt><dd>{finalized ? 'Finalized' : 'Pending'}</dd></div>
         {record.side && record.side !== 'none' && <div><dt>Side</dt><dd>{record.side}</dd></div>}
       </dl>
     </section>
     {saved.loading && <p role="status">Loading saved assessment results…</p>}
-    {saved.error !== undefined && <p role="alert">Saved assessment results could not be loaded.</p>}
-    {saved.data?.kind === 'full' && <AssessmentExecutionResults execution={saved.data.data} />}
+    {saved.error !== undefined && <div>
+      <p role="alert">Saved assessment results could not be loaded.</p>
+      <button type="button" className="patient-button" onClick={saved.reload}>Retry</button>
+    </div>}
+    {saved.data?.kind === 'full' && <AssessmentExecutionResults
+      key={`review:${saved.data.data.id}`}
+      execution={saved.data.data}
+      onSaved={data => saved.update({ kind: 'full', data })}
+      reload={saved.reload} />}
     {saved.data?.kind === 'standing' && <SavedStandingResults assessment={saved.data.data} />}
     {saved.data && <AssessmentComparisonPanel key={record.id} current={saved.data}
       earlier={earlierAssessments(workspace.data.assessments, record)} />}

@@ -1,11 +1,13 @@
 import { standingSnapshot, type StandingSnapshot } from './standingPersistence'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
 import type { StandingFrame } from '../../../../shared/pose/standingVisualization'
-import type { FrameSize } from '../../../../shared/standing/geometry'
+import { selectStandingSide, type FrameSize } from '../../../../shared/standing/geometry'
 import {
-  measureStandingObservations, standingDisplayCatalogue, type StandingView,
+  measureStandingObservations, standingDisplayCatalogue, type StandingObservationResult, type StandingView,
 } from '../../../../shared/standing/observations'
-import { createStandingTemporalAggregator, type StandingTemporalAggregator } from '../../../../shared/standing/temporal'
+import {
+  createStandingTemporalAggregator, type StandingTemporalAggregator, type StandingTemporalResult,
+} from '../../../../shared/standing/temporal'
 
 const assessmentViews = new Map<string, StandingView>([
   ['posture-anterior', 'anterior'],
@@ -34,6 +36,43 @@ export function standingAdapter(view: StandingView) {
 }
 
 export type LiveReading = number | null
+
+const anteriorLandmarks = ['shoulder', 'hip', 'knee', 'ankle'] as const
+
+type AnteriorFrameDetails = {
+  points: readonly {
+    side: 'left' | 'right'
+    landmark: typeof anteriorLandmarks[number]
+    x?: number
+    y?: number
+    visibility?: number
+  }[]
+  measurements: readonly StandingObservationResult[]
+}
+
+type AnteriorDiagnostics = {
+  points: AnteriorFrameDetails['points']
+  measurements: readonly {
+    frame: StandingObservationResult
+    medianAvailable: boolean
+    waitingForNewerFrame: boolean
+    rolling?: StandingTemporalResult
+  }[]
+}
+
+function anteriorFrameDetails(pose: DetectedPose, observations: readonly StandingObservationResult[]): AnteriorFrameDetails {
+  return {
+    points: (['left', 'right'] as const).flatMap(side => {
+      const points = selectStandingSide(pose.landmarks, side)
+      return anteriorLandmarks.map(landmark => {
+        const point = points[landmark]
+        return { side, landmark, x: point?.x, y: point?.y, visibility: point?.visibility }
+      })
+    }),
+    measurements: observations.filter(({ proxy }) => proxy === 'shoulder' || proxy === 'hip' || proxy === 'hip-knee-ankle'),
+  }
+}
+
 type AccountFrame = (pose: DetectedPose | undefined, width: number, height: number) => void
 type Session = {
   sessionId: string
@@ -43,21 +82,35 @@ type Session = {
   lastTime: number
 }
 
-// A single consumer per execution. Only channel availability and numerical
-// summaries survive the callback. No detector landmarks are retained here.
+// A single consumer per execution. The optional local diagnostic view holds one
+// current frame's relevant scalars while open. Aggregation stores measurements only.
 export function createStandingLive(settings = liveSettings, now = () => performance.now()) {
   let active: ReturnType<typeof standingAdapter> | undefined
   let session: Session | undefined
   let sequence = 0
   let frameId = 0
   let readings: readonly LiveReading[] = []
+  let anteriorFrame: AnteriorFrameDetails | undefined
+  let anteriorReadout: AnteriorDiagnostics | undefined
   const listeners = new Set<() => void>()
+  const diagnosticListeners = new Set<() => void>()
   const clears = new Set<() => void>()
 
   function publish(next: readonly LiveReading[]) {
     if (next.length === readings.length && next.every((value, i) => value === readings[i])) return
     readings = next
     listeners.forEach(listener => listener())
+  }
+
+  function publishDiagnostics(next?: AnteriorDiagnostics) {
+    if (next === anteriorReadout) return
+    anteriorReadout = next
+    diagnosticListeners.forEach(listener => listener())
+  }
+
+  function clearDiagnostics() {
+    anteriorFrame = undefined
+    publishDiagnostics()
   }
 
   let lossBoundary = -1
@@ -82,6 +135,7 @@ export function createStandingLive(settings = liveSettings, now = () => performa
 
   function discardSession() {
     session = undefined
+    clearDiagnostics()
     clears.forEach(clear => clear())
     publish([])
   }
@@ -152,6 +206,7 @@ export function createStandingLive(settings = liveSettings, now = () => performa
       }
       current.available = adapter.rows.map((row, i) => (!tied || current.available[i]) &&
         observations.some(o => o.observationId === row.observationId && o.side === row.side && o.availability === 'available'))
+      if (view === 'anterior' && diagnosticListeners.size) anteriorFrame = anteriorFrameDetails(pose, observations)
       // Withdraw lost channels immediately, without publishing fresh values at camera FPS.
       if (readings.some((value, i) => value !== null && !current.available[i])) {
         publish(readings.map((value, i) => current.available[i] ? value : null))
@@ -169,9 +224,12 @@ export function createStandingLive(settings = liveSettings, now = () => performa
 
   function refresh() {
     if (!session || !active || session.lastTime < 0) return
+    const current = session
+    const adapter = active
     const time = now()
     if (hold && time > hold.deadline) {
       freeze()
+      clearDiagnostics()
       publish([])
       return
     }
@@ -179,14 +237,25 @@ export function createStandingLive(settings = liveSettings, now = () => performa
       invalidate()
       return
     }
-    const results = session.engine.snapshot(time)
-    const { available } = session
-    publish(active.rows.map((row, i) => {
-      if (!available[i]) return null
-      const result = results.find(({ key }) => key.view === row.view &&
-        key.observationId === row.observationId && key.side === row.side)
-      return result?.statistics?.median ?? null
-    }))
+    const results = current.engine.snapshot(time)
+    const { available } = current
+    const summaries = adapter.rows.map(row => results.find(({ key }) =>
+      key.view === row.view && key.observationId === row.observationId && key.side === row.side))
+    const next = summaries.map((summary, i) => available[i] ? summary?.statistics?.median ?? null : null)
+    publish(next)
+    if (anteriorFrame && session === current) {
+      publishDiagnostics({
+        points: anteriorFrame.points,
+        measurements: anteriorFrame.measurements.map(frame => {
+          const index = adapter.rows.findIndex(row => row.observationId === frame.observationId && row.side === frame.side)
+          return {
+            frame, medianAvailable: next[index] != null,
+            waitingForNewerFrame: !available[index] && frame.availability === 'available',
+            rolling: summaries[index],
+          }
+        }),
+      })
+    }
   }
 
   return {
@@ -197,6 +266,14 @@ export function createStandingLive(settings = liveSettings, now = () => performa
       return () => { clears.delete(clear) }
     },
     snapshot: () => readings,
+    diagnosticSnapshot: () => anteriorReadout,
+    subscribeDiagnostics(listener: () => void) {
+      diagnosticListeners.add(listener)
+      return () => {
+        diagnosticListeners.delete(listener)
+        if (!diagnosticListeners.size) clearDiagnostics()
+      }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

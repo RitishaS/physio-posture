@@ -80,7 +80,7 @@ export interface PatientSearch {
 export interface StandingCapture { id: string; patient_id: string; image_permitted: boolean }
 
 export class ClinicalError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly signInRestriction?: 'https' | 'origin') {
     super('Clinical service request failed')
   }
 }
@@ -101,7 +101,14 @@ async function requestResponse(path: string, options: {
   } catch {
     throw new ClinicalError(503)
   }
-  if (!response.ok) throw new ClinicalError(response.status)
+  if (!response.ok) {
+    if (path === '/login' && response.status === 403) {
+      const detail = (await response.json().catch(() => undefined))?.detail
+      if (detail === 'Use HTTPS for clinician access.') throw new ClinicalError(403, 'https')
+      if (detail === 'Same-origin request required.') throw new ClinicalError(403, 'origin')
+    }
+    throw new ClinicalError(response.status)
+  }
   return response
 }
 
@@ -163,9 +170,9 @@ export const clinicalApi = {
     }), { signal }),
   saveAssessmentExecution: (
     id: string, revision: number, status: ExecutionStatus, results: readonly AssessmentStepResult[],
-    csrf: string, finalized = false,
+    csrf: string, finalized = false, signal?: AbortSignal,
   ) => request<AssessmentExecution>('/assessment-executions/' + encodeURIComponent(id), {
-    method: 'PUT', body: { revision, status, results, finalized }, csrf,
+    method: 'PUT', body: { revision, status, results, finalized }, csrf, signal,
   }),
   openAssessmentCapture: (id: string, patientId: string, csrf: string) =>
     request<StandingCapture>('/standing/captures/' + encodeURIComponent(id),
