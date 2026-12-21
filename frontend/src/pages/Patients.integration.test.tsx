@@ -34,7 +34,11 @@ async function serveClinicalFixture({ authenticated = true, standingOnly = false
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const snapshotRequests: string[] = []
   const output = await build({
-    define: { 'import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID': JSON.stringify(clinicalPatientId) },
+    define: {
+      'import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID': JSON.stringify(clinicalPatientId),
+      // Keep this loopback fixture independent of the workstation's HTTPS sign-in link.
+      'import.meta.env.VITE_PHYSIO_CLINIC_HTTPS_ORIGIN': JSON.stringify(''),
+    },
     logLevel: 'silent', build: { write: false },
     plugins: [{
       name: 'assessment-pose-test-fixture',
