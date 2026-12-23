@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from app.models.clinical import Clinician, Patient
 from app.schemas.assessment_executions import AssessmentExecutionDetails, AssessmentStepResult, supported_preview_angles
 from app.schemas.assessments import OBSERVATION_PREFIX, StandingRevision
 from app.schemas.self_assessments import CATALOG
+from app.schemas.standing_measurements import channel_label
 
 AssessmentKind = Literal["full", "standing"]
 UNAVAILABLE = "Unavailable"
@@ -61,6 +63,34 @@ def pose_title(result: AssessmentStepResult) -> str:
     return f"{result.sequence}. {POSE_NAMES.get(result.assessment_id, result.assessment_id)}"
 
 
+def decimal(value: float) -> str:
+    rounded = Decimal.from_float(value).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return str(rounded) if rounded else "0.0"
+
+
+def experimental_fields(result: AssessmentStepResult) -> list[ReportField]:
+    saved = result.standing_measurements
+    if saved is None:
+        return [field("Experimental Standing measurements", NOT_RECORDED)]
+    fields = [field("Experimental Standing measurements",
+                    f"Clinically unvalidated image-plane geometric proxies, {saved.view}, attempt {saved.attempt}. "
+                    "Median over the final eligible hold window (up to 2000 ms, 120 frames, minimum 5 valid). "
+                    f"{saved.definition_version} / {saved.capture_policy_version}. "
+                    "Synthetic research use only. Patient distribution requires physiotherapist approval.")]
+    for row in saved.measurements:
+        q = row.quality
+        label = channel_label(saved.view, row)
+        reading = (f"{decimal(row.value)}°" if row.value is not None
+                   else f"Unavailable — {row.unavailable_reason.replace('-', ' ')}")
+        details = f"{q.valid_samples}/{q.total_samples} valid samples, span {decimal(q.sample_span_ms)} ms"
+        if q.last_sample_age_ms is not None:
+            details += f", last sample {decimal(q.last_sample_age_ms)} ms before end"
+        if q.median_absolute_deviation is not None:
+            details += f", MAD {decimal(q.median_absolute_deviation)}°"
+        fields.append(field(label, f"{reading} · {details} · {row.proxy} / {row.method}"))
+    return fields
+
+
 def execution_results(assessment: AssessmentExecutionDetails) -> ReportSection:
     groups = []
     for result in assessment.results:
@@ -72,15 +102,24 @@ def execution_results(assessment: AssessmentExecutionDetails) -> ReportSection:
             field("Maximum detected landmarks", str(result.landmark_count)),
             field("Measurement availability", STEP_REASONS[result.unavailable_reason]),
         ]
-        if angles:
+        if result.assessment_id.startswith("sitting-cervical-"):
+            fields.append(field("Cervical ROM", "Unavailable until cervical ROM measurement is implemented."))
+        elif angles:
             for name in angles:
                 angle = result.preview_angles.get(name)
                 fields.append(field(f"{ANGLE_LABELS[name]} (image-plane preview)",
                                     f"{angle:g}° (unverified)" if angle is not None else UNAVAILABLE))
         else:
             fields.append(field("Supported measurements", UNAVAILABLE))
+        if angles:
+            fields.extend(experimental_fields(result))
         groups.append(ReportSection(title=pose_title(result), fields=fields))
-    return ReportSection(title="Assessment results", groups=groups, message="No saved step results." if not groups else None)
+    message = "No saved step results." if not groups else None
+    if any(result.standing_measurements for result in assessment.results):
+        message = ("Experimental Standing results are clinically unvalidated. Synthetic research use only. "
+                   "Physiotherapist approval is required before patient distribution. "
+                   "Preview angles are separate from the saved hold medians.")
+    return ReportSection(title="Assessment results", groups=groups, message=message)
 
 
 def standing_results(assessment: StandingRevision) -> ReportSection:
@@ -131,7 +170,7 @@ def build_assessment_report(
         notes = []
 
     reviewer_name = str(assessment.reviewed_by) if assessment.reviewed_by else NOT_RECORDED
-    if reviewer:
+    if reviewer is not None:
         reviewer_name = f"{reviewer.display_name} ({reviewer.email})" if reviewer.display_name else reviewer.email
     return AssessmentReport(assessment_id=assessment_id, kind=kind, revision=assessment.revision, sections=[
         ReportSection(title="Patient information", fields=[

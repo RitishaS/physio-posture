@@ -7,12 +7,15 @@ import type { View } from './assessmentConfig'
 import type { AssessmentState } from './assessmentState'
 import { traceStandingPose } from './standingTrace'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import type { StandingLive } from './standingLive'
+import type { CobraLive } from './cobraLive'
 
 const models = createPoseLandmarkerSession()
 const poseViews = { front: 'front', back: 'rear', left: 'left_side', right: 'right_side' } satisfies Record<View, VisualizationView>
 
 export type PosePreviewOptions = {
-  mode: 'standing' | 'sitting' | 'general'; view: View; preferences: AssessmentState['preferences']
+  selectedAngles?: readonly string[]
+  mode: 'standing' | 'sitting' | 'general' | 'landmarks' | 'cobra'; view: View; preferences: AssessmentState['preferences']
 }
 
 export type PosePreviewStatus = { message: string; diagnostics?: PoseDiagnostics }
@@ -20,7 +23,7 @@ export type PosePreviewFrame = (pose: DetectedPose | undefined, width: number, h
 
 export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElement, stream: MediaStream,
   model: PoseModel, onStatus: (status: PosePreviewStatus) => void, initialOptions: PosePreviewOptions,
-  onFrame?: PosePreviewFrame, staticAngleLabels = false) {
+  onFrame?: PosePreviewFrame, staticAngleLabels = false, live?: StandingLive, cobraLive?: CobraLive) {
   const tracks = stream.getVideoTracks()
   const renderer = createSkeletonRenderer(canvas, video, {
     bodyGuide: initialOptions.mode === 'standing' || staticAngleLabels, staticAngleLabels,
@@ -28,23 +31,39 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   const detection = createPoseDetection()
   const lease = models.acquire(model)
   let disposed = false
+  let currentMode = initialOptions.mode
   let currentView = initialOptions.view
   let currentPose: DetectedPose | undefined
+  const measurementLive = () => currentMode === 'cobra' ? cobraLive : currentMode === 'standing' ? live : undefined
 
-  function configure({ mode, view, preferences }: PosePreviewOptions) {
-    if (view !== currentView) {
+  function configure({ mode, view, preferences, selectedAngles }: PosePreviewOptions) {
+    if (view !== currentView || mode !== currentMode) {
+      renderer.render()
+      currentMode = mode
       currentView = view
       currentPose = undefined
     }
-    renderer.setVisualization(mode, poseViews[view])
+    const landmarksOnly = mode === 'landmarks'
+    renderer.setVisualization(landmarksOnly || mode === 'cobra' ? 'general' : mode, poseViews[view])
+    renderer.setStandingSelection(measurementLive() ? selectedAngles : undefined)
     renderer.setMirrored(preferences.mirror)
     renderer.setStaticSkeletonVisible(preferences.skeleton)
     renderer.setAllLandmarksVisible(preferences.landmarks)
-    renderer.setReferenceLinesVisible(preferences.reference)
-    renderer.setDeviationLinesVisible(preferences.deviation)
+    renderer.setLandmarkMarkersVisible(landmarksOnly || mode === 'cobra' ? preferences.landmarks : true)
+    renderer.setReferenceLinesVisible(!landmarksOnly && preferences.reference)
+    renderer.setDeviationLinesVisible(!landmarksOnly && preferences.deviation)
   }
 
   configure(initialOptions)
+  const unsubscribe = live?.onInvalidate(renderer.clearStandingFrame)
+  const unsubscribeCobra = cobraLive?.onInvalidate(renderer.clearStandingFrame)
+  const invalidate = () => (currentMode === 'cobra' ? cobraLive : live)?.invalidate()
+  video.addEventListener('resize', invalidate)
+  video.addEventListener('stalled', invalidate)
+  for (const track of tracks) {
+    track.addEventListener('mute', invalidate)
+    track.addEventListener('ended', invalidate)
+  }
   void lease.ready.then(delegate => {
     if (disposed) return
     onStatus({ message: `Waiting for video · ${delegate}` })
@@ -52,12 +71,34 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
       video, tracks, getLandmarker: lease.getLandmarker,
       isCameraActive: () => video.srcObject === stream && tracks.some(track => track.readyState === 'live'),
       onPose: pose => {
-        currentPose = pose
-        renderer.render(pose?.landmarks)
+        // The detector also clears the pose on stalls and when the track stops.
+        if (!pose) {
+          currentPose = undefined
+          renderer.render()
+        }
       },
-      onInferenceStart: onFrame && (() => pose => onFrame(pose, video.videoWidth, video.videoHeight)),
+      onInferenceStart: () => {
+        const width = video.videoWidth
+        const height = video.videoHeight
+        const complete = !document.hidden ? measurementLive()?.begin(width, height) : undefined
+        return (pose, completedAt) => {
+          if (disposed) return
+          if (width !== video.videoWidth || height !== video.videoHeight || document.hidden) {
+            currentPose = undefined
+            invalidate()
+            renderer.render()
+          } else {
+            const frame = complete?.(pose, completedAt)
+            // Measurement availability only controls the angle annotations.
+            currentPose = pose
+            if (pose) renderer.render(pose.landmarks, undefined, undefined, frame)
+          }
+          onFrame?.(pose, width, height)
+        }
+      },
       onDiagnostics: diagnostics => {
         const { status } = diagnostics
+        if (status !== 'detecting' && status !== 'no-person') invalidate()
         const message = {
           idle: 'Unavailable', waiting: 'Waiting for video', detecting: 'Person detected',
           'no-person': 'No person detected', failed: 'Pose detection failed. Restart the camera to retry.',
@@ -72,10 +113,19 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   return {
     configure,
     readStandingTrace() {
-      if (currentPose) return traceStandingPose(currentPose.landmarks, currentView, video.videoWidth, video.videoHeight)
+      if (currentMode === 'standing' && currentPose) return traceStandingPose(currentPose.landmarks, currentView, video.videoWidth, video.videoHeight)
     },
     dispose() {
       disposed = true
+      unsubscribe?.()
+      unsubscribeCobra?.()
+      video.removeEventListener('resize', invalidate)
+      video.removeEventListener('stalled', invalidate)
+      for (const track of tracks) {
+        track.removeEventListener('mute', invalidate)
+        track.removeEventListener('ended', invalidate)
+      }
+      invalidate()
       detection.stop()
       renderer.dispose()
       lease.release()

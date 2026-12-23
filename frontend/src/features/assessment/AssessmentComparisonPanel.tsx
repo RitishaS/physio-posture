@@ -1,3 +1,4 @@
+import { decimal } from './standingMeasurementPresentation'
 import { useState } from 'react'
 import { compareAssessments } from './assessmentComparison'
 import { formatRecordedTime, historyStatus, historyStatuses } from './assessmentHistory'
@@ -25,6 +26,7 @@ export default function AssessmentComparisonPanel({ current, earlier }: {
         </select>
       </label>
       {current.kind === 'full' && <p>Saved image-plane preview angles are unverified.</p>}
+      {rows.some(row => row.experimental) && <p>Experimental image-plane medians are clinically unvalidated.</p>}
       {saved.loading && <p role="status">Loading previous assessment…</p>}
       {saved.error !== undefined && <p role="alert">The previous assessment could not be loaded.</p>}
       {saved.data && !hasComparison && <p role="status">No comparable saved measurements for these assessments.</p>}
@@ -34,13 +36,19 @@ export default function AssessmentComparisonPanel({ current, earlier }: {
             <th scope="col">Measurement</th><th scope="col">Previous</th><th scope="col">Current</th>
             <th scope="col">Change</th>
           </tr></thead>
-          <tbody>{rows.map(({ key, label, previous, current, unit }) => {
-            const change = previous !== undefined && current !== undefined ? current - previous : undefined
+          {[false, true].map(group => <tbody key={String(group)} className={group ? 'experimental-comparison' : 'standard-comparison'}>
+          {group && rows.some(row => row.experimental) && <tr><th scope="rowgroup" colSpan={4}>Experimental Standing medians</th></tr>}
+          {rows.filter(row => !!row.experimental === group).map(({ key, label, previous, current, unit, experimental, ambiguous, previousReason, currentReason }) => {
+            const display = (value?: number, reason?: string) => experimental
+              ? value === undefined ? reason ?? 'Unavailable' : decimal(value) + unit
+              : formatMeasurement(value, unit)
+            const change = !ambiguous && previous !== undefined && current !== undefined ? current - previous : undefined
             return <tr key={key}>
-              <th scope="row">{label}</th><td>{formatMeasurement(previous, unit)}</td>
-              <td>{formatMeasurement(current, unit)}</td><td>{formatMeasurement(change, unit, true)}</td>
+              <th scope="row">{label}</th><td>{display(previous, previousReason)}</td>
+              <td>{display(current, currentReason)}</td><td>{ambiguous ? 'Ambiguous angular difference' :
+                experimental ? display(change) : formatMeasurement(change, unit, true)}</td>
             </tr>
-          })}</tbody>
+          })}</tbody>)}
         </table>
       </div>}
     </>}

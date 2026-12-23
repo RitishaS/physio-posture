@@ -1,5 +1,22 @@
 import { expect, it } from 'vitest'
-import { elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles } from './executionState'
+import { staticPosture } from '../self-assessment/selfAssessment'
+import { isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles } from './executionState'
+
+it('keeps all six Sitting steps free of Standing angles in a mixed plan', () => {
+  const sitting = staticPosture.groups.find(group => group.name === 'Sitting Posture')!
+  const ids = sitting.assessments.map(item => item.id)
+  expect(ids).toEqual(['flexion', 'extension', 'rotation-right', 'rotation-left',
+    'lateral-flexion-right', 'lateral-flexion-left'].map(name => 'sitting-cervical-' + name))
+  const plan = ['posture-anterior', ...ids, 'cobra'].map((assessment_id, index) => ({
+    assessment_id, sequence: index + 1, duration_seconds: index + 3, flexibility_type: 'cervical-flexibility',
+  }))
+  const results = initialExecutionResults(plan)
+  expect(results.filter(row => isCervical(row.assessment_id))).toHaveLength(6)
+  for (const step of plan.slice(1, -1)) {
+    expect(executionView(step.assessment_id)).toBeUndefined()
+    expect(results[step.sequence - 1]).toMatchObject({ ...step, result_valid: false, preview_angles: {} })
+  }
+})
 
 const steps = [
   { assessment_id: 'cobra', sequence: 1, duration_seconds: 30, flexibility_type: 'back-strength' },
@@ -53,4 +70,12 @@ it('reports only technically available geometry for the selected view', () => {
   expect(readPreviewAngles('front', sample, 320, 240)).toEqual({ hip: 0 })
   expect(readPreviewAngles('left', sample, 320, 240)).toEqual({})
   expect(readPreviewAngles(undefined, sample, 320, 240)).toEqual({})
+})
+
+it('leaves historical and pending steps without fabricated measurements', () => {
+  const results = initialExecutionResults(steps)
+  const legacy = { ...results[1], status: 'completed', preview_angles: { trunk: 0 } }
+  expect(JSON.parse(JSON.stringify(legacy))).not.toHaveProperty('standing_measurements')
+  expect(legacy.preview_angles.trunk).toBe(0)
+  expect(results.every(row => !row.standing_measurements)).toBe(true)
 })

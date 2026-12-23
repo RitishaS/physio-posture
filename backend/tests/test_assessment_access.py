@@ -90,6 +90,9 @@ def test_patient_registration_edits_search_and_persistence(postgres, clinical):
     assert client.put(endpoint, json=updated, headers=tokens).status_code == 200
     assert client.put(endpoint, json={**updated, "height_cm": -1}, headers=tokens).status_code == 422
 
+    assert client.post(API + "/logout", headers=tokens).status_code == 204
+    assert client.get(endpoint).status_code == 401
+    postgres.dispose()
     with TestClient(create_app(engine=postgres), base_url=ORIGIN) as fresh_client:
         fresh_tokens = sign_in(fresh_client, password)
         assert fresh_client.get(endpoint).json() == {**updated, "id": patient_id, "assessments": []}

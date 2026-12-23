@@ -32,6 +32,14 @@ it('surfaces an expired clinical session without falling back to demo patient da
   await expect(clinicalApi.patients(new AbortController().signal)).rejects.toMatchObject({ status: 401 })
 })
 
+it.each([
+  ['Use HTTPS for clinician access.', 'https'],
+  ['Same-origin request required.', 'origin'],
+])('distinguishes a sign-in request rejected with %s', async (detail, signInRestriction) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail }, { status: 403 })))
+  await expect(clinicalApi.login('user@example.test', '')).rejects.toMatchObject({ status: 403, signInRestriction })
+})
+
 it('loads and saves the static list for the requested patient with session credentials', async () => {
   const config = { revision: 0, steps: [{
     assessment_id: 'cobra', sequence: 1, duration_seconds: 12, flexibility_type: 'back-strength',

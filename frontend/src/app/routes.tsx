@@ -2,8 +2,8 @@ import { Route, Routes } from 'react-router'
 import AppLayout from '../layouts/AppLayout'
 import DashboardPage from '../pages/DashboardPage'
 import NotFoundPage from '../pages/NotFoundPage'
-import PatientsPage, { DemoPatientsPage } from '../pages/PatientsPage'
-import PatientFormPage, { DemoPatientFormPage } from '../pages/PatientFormPage'
+import PatientsPage from '../pages/PatientsPage'
+import PatientFormPage from '../pages/PatientFormPage'
 import PatientProfilePage from '../pages/PatientProfilePage'
 import '../pages/Patients.css'
 import AssessmentHistoryPage from '../pages/AssessmentHistoryPage'
@@ -28,8 +28,6 @@ export default function AppRoutes() {
         <Route path="patients/new" element={<PatientFormPage />} />
         <Route path="patients/:patientId" element={<PatientProfilePage />} />
         <Route path="patients/:patientId/edit" element={<PatientFormPage />} />
-        <Route path="demo/patients" element={<DemoPatientsPage />} />
-        <Route path="demo/patients/new" element={<DemoPatientFormPage />} />
         <Route path="patients/:patientId/self-assessment" element={<SelfAssessmentPage />} />
         <Route path="history" element={<AssessmentHistoryPage />} />
         <Route path="history/:assessmentId" element={<AssessmentDetailsPage />} />

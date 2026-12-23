@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
+
+from app.schemas.standing_measurements import StandingMeasurements, VIEWS
 
 from app.schemas.assessments import Payload
 from app.schemas.self_assessments import AssessmentStep, Category, PostgresInteger
@@ -41,8 +43,25 @@ class AssessmentStepResult(AssessmentStep):
     observation: Annotated[str, Field(strict=True, max_length=2000)] = ""
     preview_angles: dict[AngleName, PreviewAngle] = Field(default_factory=dict)
 
+    standing_measurements: StandingMeasurements | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_shape(self, handler):
+        data = handler(self)
+        if self.standing_measurements is None:
+            data.pop("standing_measurements", None)
+        return data
+
     @model_validator(mode="after")
     def check_result_status(self):
+        snapshot = self.standing_measurements
+        if snapshot and (
+            self.status != "completed" or snapshot.view != VIEWS.get(self.assessment_id)
+            or snapshot.attempt != self.attempts or snapshot.sequence != self.sequence
+            or snapshot.measurements[0].quality.exceeds(self.duration_seconds * 1000)
+            or snapshot.measurements[0].quality.total_samples > self.detected_samples
+        ):
+            raise ValueError("Standing snapshot does not match this completed hold.")
         if self.elapsed_seconds > self.duration_seconds:
             raise ValueError("Elapsed time cannot exceed the configured duration.")
         if self.status == "completed" and self.elapsed_seconds != self.duration_seconds:
@@ -62,10 +81,17 @@ class AssessmentStepResult(AssessmentStep):
         return self
 
 
+class StepUpdate(AssessmentStepResult):
+    # Acknowledgement belongs to the single destructive transition, never to JSONB.
+    retake_standing_schema_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = Field(
+        default=None, exclude=True,
+    )
+
+
 class AssessmentExecutionUpdate(Payload):
     revision: Annotated[PostgresInteger, Field(ge=0)]
     status: Literal["in_progress", "completed", "stopped"]
-    results: Annotated[list[AssessmentStepResult], Field(min_length=1)]
+    results: Annotated[list[StepUpdate], Field(min_length=1)]
     finalized: Annotated[bool, Field(strict=True)] = False
 
     @model_validator(mode="after")

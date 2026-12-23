@@ -18,6 +18,7 @@ export interface AssessmentStepResult extends AssessmentStep {
   unavailable_reason: 'not-assessed' | 'protocol-unapproved' | 'no-person-detected' | 'skipped'
   attempts: number
   observation: string
+  standing_measurements?: import('./standingPersistence').StandingSnapshot
   preview_angles: PreviewAngles
 }
 
@@ -45,6 +46,12 @@ const postureViews = new Map<string, View>([
   ['posture-anterior', 'front'], ['posture-posterior', 'back'],
   ['posture-left', 'left'], ['posture-right', 'right'],
 ])
+
+export function isCervical(id: string) {
+  return id.startsWith('sitting-cervical-')
+}
+
+export const cervicalAvailability = 'Unavailable until cervical ROM measurement is implemented.'
 
 export function executionView(assessmentId: string) {
   return postureViews.get(assessmentId)

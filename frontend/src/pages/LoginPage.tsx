@@ -30,11 +30,14 @@ export default function LoginPage({ onClinicianSignIn }: { onClinicianSignIn: ()
           onClinicianSignIn()
         }
       } catch (error) {
-        setServiceMessage(error instanceof ClinicalError && error.status === 401
-          ? 'Email or password is incorrect.'
-          : error instanceof ClinicalError && error.status === 429
-            ? 'Too many attempts. Try again shortly.'
-            : 'Sign-in is unavailable. Try again.')
+        let message = 'Sign-in is unavailable. Try again.'
+        if (error instanceof ClinicalError) {
+          if (error.status === 401) message = 'Email or password is incorrect.'
+          if (error.status === 429) message = 'Too many attempts. Try again shortly.'
+          if (error.signInRestriction === 'https') message = 'Open the clinic’s HTTPS address to sign in.'
+          if (error.signInRestriction === 'origin') message = 'Open sign-in from the same address as the clinic.'
+        }
+        setServiceMessage(message)
       } finally {
         setPending(false)
       }

@@ -4,7 +4,14 @@ import { measurements, standing, type Measurement } from './assessmentConfig'
 import type { SavedAssessment } from './clinicalWorkspace'
 import { executionView, type AssessmentExecution, type AssessmentStepResult } from './executionState'
 
+import { channelLabel } from './standingMeasurementPresentation'
+import { standingView } from './standingLive'
+
 export interface MeasurementComparison {
+  experimental?: boolean
+  ambiguous?: boolean
+  previousReason?: string
+  currentReason?: string
   key: string
   label: string
   unit: string
@@ -58,13 +65,49 @@ function previewValue(result: AssessmentStepResult | undefined, measurement: Mea
   return result?.status === 'completed' ? availableNumber(result.preview_angles[measurement]) : undefined
 }
 
+function savedChannels(execution: AssessmentExecution) {
+  const occurrences = new Map<string, number>()
+  const rows = new Map<string, { label: string; value?: number; reason?: string }>()
+  for (const result of execution.results) {
+    const pose = JSON.stringify([result.assessment_id, result.flexibility_type])
+    const occurrence = (occurrences.get(pose) ?? 0) + 1
+    occurrences.set(pose, occurrence)
+    const s = result.standing_measurements
+    if (!s || result.status !== 'completed' || s.execution_id !== execution.id || s.sequence !== result.sequence ||
+        s.attempt !== result.attempts || s.view !== standingView(result.assessment_id)) continue
+    for (const row of s.measurements) {
+      const key = JSON.stringify([pose, occurrence, s.view, s.schema_version, s.definition_version,
+        s.capture_policy_version, s.projection, row.observation_id, row.side, row.method, row.proxy, row.unit])
+      rows.set(key, {
+        label: 'Experimental · ' + s.view + ' #' + occurrence + ' · ' + channelLabel(s.view, row),
+        value: row.availability === 'available' ? availableNumber(row.value) : undefined,
+        reason: row.unavailable_reason?.replaceAll('-', ' '),
+      })
+    }
+  }
+  return rows
+}
+
 function compareFull(previous: AssessmentExecution, current: AssessmentExecution): MeasurementComparison[] {
   if (previous.patient_id !== current.patient_id || previous.category !== current.category) return []
   const before = new Map(poseResults(previous))
   const after = new Map(poseResults(current))
-  return [...new Map([...before, ...after])].map(([key, { label }]) => ({
+  const left = savedChannels(previous)
+  const right = savedChannels(current)
+  const experimental = [...new Map([...left, ...right])].map(([key, { label }]) => {
+    const a = left.get(key)
+    const b = right.get(key)
+    return {
+      key, label, experimental: true, unit: '°', previous: a?.value, current: b?.value,
+      previousReason: a ? a.reason : 'Not recorded or incompatible',
+      currentReason: b ? b.reason : 'Not recorded or incompatible',
+      ambiguous: a?.value !== undefined && b?.value !== undefined && Math.abs(b.value - a.value) >= 180 - 4 * 2 ** -45,
+    }
+  })
+  const previews = [...new Map([...before, ...after])].map(([key, { label }]) => ({
     key, label, unit: '°', previous: before.get(key)?.value, current: after.get(key)?.value,
   }))
+  return [...previews, ...experimental]
 }
 
 function compareStanding(previous: SavedStandingAssessment, current: SavedStandingAssessment): MeasurementComparison[] {

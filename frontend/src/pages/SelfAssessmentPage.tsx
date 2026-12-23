@@ -1,29 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { clinicalApi, ClinicalError, type ClinicalPatient } from '../features/auth/clinicalApi'
-import { useDemoData } from '../features/demo/DemoDataProvider'
 import { isClinicalPatientId } from '../features/patients/clinicalPatientRoute'
 import SelfAssessmentEditor from '../features/self-assessment/SelfAssessmentEditor'
-import { emptyConfig, staticPosture, type SelfAssessmentConfig } from '../features/self-assessment/selfAssessment'
+import { staticPosture, type SelfAssessmentConfig } from '../features/self-assessment/selfAssessment'
 import { MissingPatient } from './PatientFormPage'
 import '../features/self-assessment/SelfAssessment.css'
 
 export default function SelfAssessmentPage() {
   const { patientId } = useParams()
-  const { data, selfAssessments, updateSelfAssessment } = useDemoData()
-  const patient = data.patients.find(row => row.id === patientId)
-  if (patient) return <div className="patients">
-    <AssessmentHeading name={patient.fullName} />
-    <p className="patient-notice"><strong>Demo data only.</strong> Changes reset on refresh.{' '}
-      <Link to="/patients">Open the patient directory</Link>
-    </p>
-    <SelfAssessmentEditor key={patient.id} profilePath={'/patients/' + patient.id}
-      config={selfAssessments[patient.id] ?? emptyConfig} save={async config => {
-        const saved = { ...config, revision: config.revision + 1 }
-        updateSelfAssessment(patient.id, saved)
-        return saved
-      }} />
-  </div>
   if (isClinicalPatientId(patientId)) return <ClinicalSelfAssessment key={patientId} patientId={patientId} />
   return <MissingPatient />
 }

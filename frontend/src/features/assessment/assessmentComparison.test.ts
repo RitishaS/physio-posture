@@ -72,3 +72,42 @@ it('compares only numeric Standing readings with matching protocol, view, units 
   expect(compareAssessments(previous, { ...current, data: { ...current.data, protocol_version: 'v2' } })).toEqual([])
   expect(compareAssessments(previous, { ...current, data: { ...current.data, view: 'lateral', side: 'right' } })).toEqual([])
 })
+
+import { standingSnapshot } from './standingPersistence'
+
+function measured(value: number) {
+  const saved = full([step('posture-left', 1)], [{}])
+  const s = standingSnapshot(saved.data.id, 1, 0, 'left-lateral', 100, [], [])
+  Object.assign(s.measurements[0], { value, availability: 'available', unavailable_reason: null })
+  saved.data.results[0].standing_measurements = s
+  return saved
+}
+
+it.each([[179, -179, true], [90, -90, true], [0, -2, false]] as const)(
+  'guards ambiguous changes from %s to %s', (a, b, ambiguous) => {
+    expect(compareAssessments(measured(a), measured(b)).find(row => row.experimental))
+      .toMatchObject({ previous: a, current: b, ambiguous })
+  })
+
+it.each(['definition_version', 'capture_policy_version', 'view', 'method', 'side'])('requires matching %s', key => {
+  const current = measured(2)
+  const s = current.data.results[0].standing_measurements!
+  Object.assign(key in s ? s : s.measurements[0], { [key]: 'other' })
+  expect(compareAssessments(measured(1), current).some(row => row.experimental &&
+    row.previous !== undefined && row.current !== undefined)).toBe(false)
+})
+
+it('keeps repeated occurrences separate when the first was never recorded', () => {
+  const earlier = measured(3)
+  const later = measured(7)
+  const second = structuredClone(later.data.results[0])
+  second.sequence = 2
+  second.standing_measurements!.sequence = 2
+  later.data.results.push(second)
+  later.data.steps.push(step('posture-left', 2))
+  delete later.data.results[0].standing_measurements
+  const rows = compareAssessments(earlier, later).filter(row => row.experimental)
+  expect(rows.some(row => row.previous !== undefined && row.current !== undefined)).toBe(false)
+  expect(rows.some(row => row.previous === 3)).toBe(true)
+  expect(rows.some(row => row.current === 7)).toBe(true)
+})

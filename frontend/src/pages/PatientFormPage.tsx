@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { clinicalApi, ClinicalError, type PatientRecord } from '../features/auth/clinicalApi'
-import { useDemoData } from '../features/demo/DemoDataProvider'
 import ClinicalPatientForm from '../features/patients/ClinicalPatientForm'
-import PatientForm from '../features/patients/PatientForm'
-import DemoDataNotice from '../features/patients/DemoDataNotice'
 import { isClinicalPatientId } from '../features/patients/clinicalPatientRoute'
 
 export function MissingPatient() {
@@ -17,7 +14,7 @@ export function MissingPatient() {
 
 export default function PatientFormPage() {
   const { patientId } = useParams()
-  if (patientId && !isClinicalPatientId(patientId)) return <DemoPatientFormPage />
+  if (patientId && !isClinicalPatientId(patientId)) return <MissingPatient />
   return <RegisteredPatientForm key={patientId ?? 'new'} patientId={patientId} />
 }
 
@@ -56,21 +53,5 @@ function RegisteredPatientForm({ patientId }: { patientId?: string }) {
         </div>
       </>}
     </section>}
-  </div>
-}
-
-export function DemoPatientFormPage() {
-  const { patientId } = useParams()
-  const { data } = useDemoData()
-  const patient = data.patients.find(row => row.id === patientId)
-  if (patientId && !patient) return <MissingPatient />
-  return <div className="patients">
-    <Link to={patient ? '/patients/' + patient.id : '/demo/patients'}>← Back to {patient ? 'patient profile' : 'demo patients'}</Link>
-    <header className="patient-bar">
-      <h1>{patient ? 'Edit Patient' : 'Add Patient'}</h1>
-      {patient && <strong>{patient.id}</strong>}
-    </header>
-    <DemoDataNotice />
-    <PatientForm key={patientId ?? 'new'} patient={patient} />
   </div>
 }

@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import AssessmentExecution from '../features/assessment/AssessmentExecution'
 import { clinicalApi, ClinicalError, type ClinicalPatient } from '../features/auth/clinicalApi'
-import { emptyConfig, staticPosture, type SelfAssessmentConfig } from '../features/self-assessment/selfAssessment'
-import { useDemoData } from '../features/demo/DemoDataProvider'
+import { staticPosture, type SelfAssessmentConfig } from '../features/self-assessment/selfAssessment'
 import { isClinicalPatientId } from '../features/patients/clinicalPatientRoute'
 import { MissingPatient } from './PatientFormPage'
 
@@ -15,10 +14,6 @@ interface LoadedAssessment {
 
 export default function ClinicalAssessmentPage() {
   const { patientId } = useParams()
-  const { data, selfAssessments } = useDemoData()
-  const demo = data.patients.find(patient => patient.id === patientId)
-  if (demo) return <AssessmentExecution key={demo.id} patient={{ id: demo.id, full_name: demo.fullName }}
-    config={selfAssessments[demo.id] ?? emptyConfig} />
   if (!isClinicalPatientId(patientId)) return <MissingPatient />
   return <RegisteredAssessment key={patientId} patientId={patientId} />
 }
@@ -42,7 +37,7 @@ function RegisteredAssessment({ patientId }: { patientId: string }) {
     return () => request.abort()
   }, [patientId, attempt])
 
-  if (loaded) return <AssessmentExecution patient={loaded.patient} config={loaded.config} clinical={loaded} />
+  if (loaded) return <AssessmentExecution patient={loaded.patient} config={loaded.config} csrf={loaded.csrf} />
   return <div className="assessment execution-page">
     <h1>Pose Execution Session</h1>
     {error === undefined ? <p role="status">Loading patient assessment schedule…</p> : <>

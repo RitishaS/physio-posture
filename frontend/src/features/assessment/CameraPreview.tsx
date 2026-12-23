@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { defaultPoseModel, poseModels, type PoseModel } from '../../../../shared/pose/poseModels'
 import { views, type View } from './assessmentConfig'
 import { createCameraCapture } from './cameraCapture'
 import type { CameraState } from './cameraCapture'
 import type { PosePreviewFrame, PosePreviewOptions, PosePreviewStatus, startPosePreview } from './livePosePreview'
 import type { StandingTrace } from './standingTrace'
+import type { StandingLive } from './standingLive'
+import type { CobraLive } from './cobraLive'
 
 const cameraLabels = { off: 'Off', requesting: 'Requesting access', stopping: 'Waiting for the camera request to finish',
   live: 'Live', error: 'Unavailable' }
@@ -12,7 +14,7 @@ const loadingPose = { message: 'Loading local pose model' }
 
 export default function CameraPreview({
   mode, view, preferences, enabled, authorizeStart, help, onCompare, onCameraState, onPoseStatus, onFrame, viewLabel,
-  lockModel = false, staticAngleLabels = false,
+  lockModel = false, staticAngleLabels = false, standingLive, cobraLive, selectedAngles,
 }:
   PosePreviewOptions & {
     enabled: boolean; authorizeStart?: (signal: AbortSignal) => Promise<boolean>; help?: string
@@ -20,6 +22,8 @@ export default function CameraPreview({
     onCameraState?: (state: CameraState) => void
     onPoseStatus?: (status: PosePreviewStatus) => void
     onFrame?: PosePreviewFrame
+    standingLive?: StandingLive
+    cobraLive?: CobraLive
     viewLabel?: string
     lockModel?: boolean
     staticAngleLabels?: boolean
@@ -28,7 +32,7 @@ export default function CameraPreview({
   const canvas = useRef<HTMLCanvasElement>(null)
   const capture = useRef<ReturnType<typeof createCameraCapture> | undefined>(undefined)
   const preview = useRef<ReturnType<typeof startPosePreview> | undefined>(undefined)
-  const options = useRef({ mode, view, preferences })
+  const options = useRef({ mode, view, preferences, selectedAngles })
   const [camera, setCamera] = useState<CameraState>({ status: 'off' })
   const [model, setModel] = useState(defaultPoseModel)
   const [poseStatus, setPoseStatus] = useState<PosePreviewStatus>(loadingPose)
@@ -56,10 +60,10 @@ export default function CameraPreview({
     }
   }, [])
 
-  useEffect(() => {
-    options.current = { mode, view, preferences }
+  useLayoutEffect(() => {
+    options.current = { mode, view, preferences, selectedAngles }
     preview.current?.configure(options.current)
-  }, [mode, view, preferences])
+  }, [mode, view, preferences, selectedAngles])
 
   useEffect(() => {
     const source = video.current
@@ -68,7 +72,7 @@ export default function CameraPreview({
     let active = true
     void import('./livePosePreview').then(({ startPosePreview }) => {
       if (active) preview.current = startPosePreview(source, overlay, camera.stream, model, setPoseStatus,
-        options.current, onFrame, staticAngleLabels)
+        options.current, onFrame, staticAngleLabels, standingLive, cobraLive)
     }).catch(() => {
       if (active) setPoseStatus({ message: 'Pose overlay unavailable. Reload the page and start the camera again.' })
     })
@@ -77,7 +81,7 @@ export default function CameraPreview({
       preview.current?.dispose()
       preview.current = undefined
     }
-  }, [camera, model, onFrame, staticAngleLabels])
+  }, [camera, model, onFrame, staticAngleLabels, standingLive, cobraLive])
 
   const live = camera.status === 'live'
   const diagnostics = live ? poseStatus.diagnostics : undefined
@@ -104,12 +108,18 @@ export default function CameraPreview({
       if (capture.current === current) setAuthorizing(false)
     }
   }
+  const measurementExecution = mode === 'cobra' ? !!cobraLive : mode === 'standing' && !!standingLive
+  const measurementLive = mode === 'cobra' ? cobraLive : standingLive
+  const caption = viewLabel ?? `${views[view]} view`
   return <section className="camera-area" aria-label="Camera preview">
+    {measurementExecution && <div className="standing-camera-caption">
+      {caption}{live && !!selectedAngles?.length && ' · Current frame'}
+    </div>}
     <div className="camera-surface">
       <video ref={video} className={preferences.mirror ? 'camera-mirrored' : undefined} aria-label="Local camera feed"
         hidden={!live} muted autoPlay playsInline />
       <canvas ref={canvas} hidden={!live} aria-hidden="true" />
-      <span>{viewLabel ?? `${views[view]} view`}</span>
+      {!measurementExecution && <span>{caption}</span>}
       {!live && <>
         <svg width="36" height="36" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -128,6 +138,7 @@ export default function CameraPreview({
       <label className="pose-model-control">
         Pose model
         <select name="poseModel" value={model} disabled={!enabled || lockModel} onChange={event => {
+          measurementLive?.invalidate()
           setPoseStatus(loadingPose)
           setModel(event.currentTarget.value as PoseModel)
         }}>
@@ -141,7 +152,7 @@ export default function CameraPreview({
       <div><dt>Detection FPS</dt><dd>{diagnostics?.fps ? diagnostics.fps.toFixed(1) : '—'}</dd></div>
       <div><dt>Mean inference time</dt><dd>{latency === undefined ? '—' : `${latency.toFixed(1)} ms`}</dd></div>
     </dl>
-    <p id="camera-help">{help ?? (enabled ? 'For consenting non-patient testing. Video stays in this browser.' : 'Select a demo patient to start the camera preview.')}</p>
+    <p id="camera-help">{help ?? 'Video stays in this browser.'}</p>
     {camera.status === 'error' && <p role="alert">{camera.message}</p>}
     {onCompare && <div className="standing-capture">
       <div className="assessment-buttons"><button type="button" disabled={!live || !diagnostics?.personDetected} onClick={() => {

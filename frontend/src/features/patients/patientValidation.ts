@@ -2,7 +2,6 @@ import { ageAt, emptyFields, type PatientFields } from './patientData'
 
 type FieldErrors = Partial<Record<keyof PatientFields, string>>
 
-// Demo format only. No country lookup, ownership check or phone verification.
 export const contactHelp = 'Use 7–15 digits. A leading +, spaces, parentheses and hyphens are allowed.'
 
 export function validatePatient(draft: PatientFields, today: Date) {
@@ -17,11 +16,6 @@ export function validatePatient(draft: PatientFields, today: Date) {
     !/^\d{7,15}$/.test(fields.contactNumber.replace(/\D/g, '')))) {
     errors.contactNumber = 'Enter a valid contact number.'
   }
-  if (fields.email && !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(fields.email)) {
-    errors.email = 'Enter a valid email address.'
-  }
-  for (const key of ['presentingComplaint', 'medicalHistory'] as const) {
-    if (fields[key].length > 2000) errors[key] = 'Use 2,000 characters or fewer.'
-  }
+  if (fields.medicalHistory.length > 2000) errors.medicalHistory = 'Use 2,000 characters or fewer.'
   return { fields, errors }
 }
