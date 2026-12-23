@@ -1,9 +1,11 @@
-.brand { display: flex; align-items: center; }
 .brand {
-  gap: var(--space-3);
-  font-weight: 700;
-  font-size: 1.375rem;
-  letter-spacing: -.04em;
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  color: var(--color-text-primary);
+  font-weight: 720;
+  font-size: 1.25rem;
+  letter-spacing: -.05em;
 }
 .brand svg { color: var(--color-brand); }
-.brand strong { color: var(--color-primary-hover); }
+.brand strong { color: var(--color-primary); font-weight: inherit; }

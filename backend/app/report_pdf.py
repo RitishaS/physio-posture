@@ -1,3 +1,4 @@
+from functools import partial
 from io import BytesIO
 from itertools import groupby
 from pathlib import Path
@@ -9,8 +10,9 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import registerFont
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate
+from reportlab.platypus import Flowable, KeepTogether, LongTable, Paragraph, SimpleDocTemplate, TableStyle
 
+from app.assessment_comparisons import AssessmentComparison, comparison_sections
 from app.assessment_reports import AssessmentReport, ReportSection
 
 TITLE = "Posture Assessment Report"
@@ -75,7 +77,7 @@ def section_content(section: ReportSection, *, nested: bool = False):
         yield KeepTogether(list(section_content(group, nested=True)))
 
 
-def page_marks(canvas, document):
+def page_marks(canvas, document, *, title: str):
     width, height = A4
     canvas.setStrokeColor(RULE)
     canvas.line(document.leftMargin, 16 * mm, width - document.rightMargin, 16 * mm)
@@ -85,16 +87,44 @@ def page_marks(canvas, document):
     canvas.drawString(document.leftMargin, height - 13 * mm, "PHYSIO AI")
     canvas.setFillColor(MUTED)
     canvas.setFont("Helvetica", 8)
-    canvas.drawString(document.leftMargin, 11 * mm, "Posture Assessment Report")
+    canvas.drawString(document.leftMargin, 11 * mm, title)
     canvas.drawRightString(width - document.rightMargin, 11 * mm, f"Page {document.page}")
 
 
 def render_report_pdf(report: AssessmentReport) -> bytes:
+    return render_report_sections(report.sections, title=TITLE)
+
+
+def render_comparison_pdf(report: AssessmentComparison) -> bytes:
+    table = None
+    if report.rows:
+        headings = ["Parameter", "Previous value", "Current value", "Difference"]
+        cells = [[paragraph(heading, LABEL) for heading in headings]]
+        cells.extend(
+            [value_paragraph(value) for value in (row.parameter, row.previous, row.current, row.difference)]
+            for row in report.rows
+        )
+        table = LongTable(cells, colWidths=[65 * mm, 34 * mm, 34 * mm, 34 * mm], repeatRows=1, hAlign="LEFT")
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), HexColor("#e5f1ec")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [HexColor("#ffffff"), HexColor("#f3f7f5")]),
+            ("LINEBELOW", (0, 0), (-1, -1), .5, RULE),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+    return render_report_sections(comparison_sections(report), title="Assessment Comparison Report", table=table)
+
+
+def render_report_sections(sections: list[ReportSection], *, title: str, table: Flowable | None = None) -> bytes:
     buffer = BytesIO()
-    document = SimpleDocTemplate(buffer, pagesize=A4, title=TITLE, author="Physio AI",
+    document = SimpleDocTemplate(buffer, pagesize=A4, title=title, author="Physio AI",
                                  leftMargin=19 * mm, rightMargin=19 * mm, topMargin=20 * mm, bottomMargin=20 * mm)
-    story = [paragraph(TITLE, TITLE_STYLE)]
-    for section in report.sections:
+    story = [paragraph(title, TITLE_STYLE)]
+    for section in sections:
         story.extend(section_content(section))
-    document.build(story, onFirstPage=page_marks, onLaterPages=page_marks)
+    if table is not None:
+        story.append(table)
+    marks = partial(page_marks, title=title)
+    document.build(story, onFirstPage=marks, onLaterPages=marks)
     return buffer.getvalue()

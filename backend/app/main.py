@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.assessments import router
+from app.api.assessment_comparisons import router as assessment_comparisons_router
 from app.api.assessment_executions import router as assessment_executions_router
 from app.api.assessment_reports import router as assessment_reports_router
 from app.api.clinical import router as clinical_router
@@ -66,6 +67,7 @@ def create_app(*, engine: Engine | None = None) -> FastAPI:
     application.include_router(router)
     application.include_router(assessment_executions_router)
     application.include_router(assessment_reports_router)
+    application.include_router(assessment_comparisons_router)
     application.include_router(clinical_router)
     return application
 

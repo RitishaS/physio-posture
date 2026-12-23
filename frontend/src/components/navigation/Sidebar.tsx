@@ -63,6 +63,9 @@ export default function Sidebar() {
     }
   }
 
+  const displayName = profile.displayName || profile.email?.split('@')[0]
+  const signOutLabel = profile.signingOut ? 'Signing out…' : 'Sign Out'
+
   return (
     <header className="sidebar" onKeyDown={event => {
       if (expanded && event.key === 'Escape') closeMenu()
@@ -97,24 +100,29 @@ export default function Sidebar() {
         <div className="sidebar-profile-card">
           <div className="sidebar-profile-identity">
             <span className="sidebar-profile-avatar" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="8" r="3.5" />
                 <path d="M5 20v-1a7 7 0 0 1 14 0v1" />
               </svg>
             </span>
             <div className="sidebar-profile-copy">
-              <h2>Physiotherapist Profile</h2>
-              {profile.email && <>
-                <p className="sidebar-profile-name">{profile.displayName || profile.email.split('@')[0]}</p>
-                <p className="sidebar-profile-email">{profile.email}</p>
-              </>}
+              {profile.email ? <>
+                <p className="sidebar-profile-name" title={displayName}>{displayName}</p>
+                <p className="sidebar-profile-email" title={profile.email}>{profile.email}</p>
+              </> : <h2 title="Physiotherapist Profile">Physiotherapist Profile</h2>}
             </div>
           </div>
           {profile.loading ? <p className="sidebar-profile-message" role="status">Checking sign-in…</p> :
             profile.email ? <>
               <button type="button" className="sidebar-profile-action" disabled={profile.signingOut}
-                onClick={() => void signOut()}>{profile.signingOut ? 'Signing out…' : 'Sign Out'}</button>
+                title={signOutLabel} onClick={() => void signOut()}>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10 5H5v14h5m-1-7h11m-4-4 4 4-4 4" />
+                </svg>
+                <span className="sidebar-profile-action-label">{signOutLabel}</span>
+              </button>
               {profile.error && <p className="sidebar-profile-message" role="alert">Sign-out failed. Try again.</p>}
             </> : <>
               {profile.error && <p className="sidebar-profile-message" role="alert">Profile details could not be loaded.</p>}
