@@ -12,16 +12,25 @@ export interface StandingTemporalSession {
   readonly frameSize: FrameSize
 }
 
-export interface StandingObservationFrame extends StandingTemporalSession {
+export type StandingMeasurementKey = Readonly<Pick<StandingObservationResult,
+  'observationId' | 'view' | 'side' | 'method' | 'unit' | 'projection' | 'proxy'>>
+
+type MeasurementKey = { readonly [K in keyof StandingMeasurementKey]: string }
+type Observation<Key extends MeasurementKey> = Key & {
+  validationStatus: 'unvalidated'
+  availability: 'available' | 'unavailable'
+  value: number | null
+}
+
+interface MeasurementFrame<Key extends MeasurementKey, View extends string> extends StandingTemporalSession {
   readonly generation: symbol
   readonly frameId: number
   readonly timestampMs: number
-  readonly view: StandingView
-  readonly observations: readonly StandingObservationResult[]
+  readonly view: View
+  readonly observations: readonly Observation<Key>[]
 }
 
-export type StandingMeasurementKey = Readonly<Pick<StandingObservationResult,
-  'observationId' | 'view' | 'side' | 'method' | 'unit' | 'projection' | 'proxy'>>
+export type StandingObservationFrame = MeasurementFrame<StandingMeasurementKey, StandingView>
 
 export interface StandingTemporalStatistics {
   readonly median: number
@@ -30,9 +39,9 @@ export interface StandingTemporalStatistics {
   readonly medianAbsoluteDeviation: number
 }
 
-export type StandingTemporalResult = {
-  readonly key: StandingMeasurementKey
-  readonly sharedObservationIds: readonly StandingMeasurementKey['observationId'][]
+type TemporalResult<Key extends MeasurementKey> = {
+  readonly key: Key
+  readonly sharedObservationIds: readonly Key['observationId'][]
   readonly validationStatus: 'unvalidated'
   readonly validSampleCount: number
   readonly totalSampleCount: number
@@ -45,53 +54,54 @@ export type StandingTemporalResult = {
       | 'non-finite-calculation' | 'ambiguous-angular-span'; statistics: null }
 )
 
+export type StandingTemporalResult = TemporalResult<StandingMeasurementKey>
+
 export type FrameAcceptance =
   | { accepted: true; evictedFrames: number }
   | { accepted: false; reason: 'session-mismatch' | 'image-dimensions-mismatch' | 'invalid-image-dimensions'
       | 'invalid-frame-id' | 'invalid-timestamp' | 'duplicate-frame' | 'out-of-order-frame' | 'stale-frame'
       | 'incompatible-observation' | 'conflicting-observations' }
 
-export interface StandingTemporalAggregator {
+interface MeasurementTemporalAggregator<Key extends MeasurementKey, View extends string> {
   /** Capture this token when acquiring a frame, before any asynchronous processing. */
   readonly generation: symbol
-  addFrame(frame: StandingObservationFrame): FrameAcceptance
-  snapshot(nowMs: number): readonly StandingTemporalResult[]
+  addFrame(frame: MeasurementFrame<Key, View>): FrameAcceptance
+  snapshot(nowMs: number): readonly TemporalResult<Key>[]
   reset(session: StandingTemporalSession): void
 }
 
-interface Channel {
-  key: StandingMeasurementKey
-  ids: StandingTemporalResult['sharedObservationIds']
+export type StandingTemporalAggregator = MeasurementTemporalAggregator<StandingMeasurementKey, StandingView>
+
+interface Channel<Key extends MeasurementKey> {
+  key: Key
+  ids: readonly Key['observationId'][]
 }
 
-function identity(k: StandingMeasurementKey) {
+function identity(k: MeasurementKey) {
   return JSON.stringify([k.observationId, k.view, k.side, k.method, k.unit, k.projection, k.proxy])
 }
 
 // Ask the existing engine for its complete view/side layout with no detected pose.
 // Only metadata is used. No anatomical rules or specific IDs are repeated here.
 function catalogue() {
-  const channels: Channel[] = []
-  const lookup = new Map<string, Channel>()
+  const channels = new Map<string, Channel<StandingMeasurementKey>>()
   const views = new Set(standingDefinitions.flatMap(definition => [...definition.views]))
   for (const view of views) {
     for (const row of measureStandingObservations(view, undefined, undefined)) {
-      if (lookup.has(identity(row))) continue
       const ids = standingDefinitions.find(d => d.ids.some(id => id === row.observationId))!.ids
       const { side, method, unit, projection, proxy } = row
       const key = { observationId: ids[0], view, side, method, unit, projection, proxy }
-      const channel = { key, ids }
-      channels.push(channel)
-      for (const observationId of ids) lookup.set(identity({ ...key, observationId }), channel)
+      const id = identity(key)
+      if (!channels.has(id)) channels.set(id, { key, ids })
     }
   }
-  return { channels, lookup, views }
+  return [...channels.values()]
 }
 
-interface SampleFrame {
+interface SampleFrame<Key extends MeasurementKey> {
   timestampMs: number
-  view: StandingView
-  values: Map<Channel, number>
+  view: string
+  values: Map<Channel<Key>, number>
 }
 
 function median(sorted: number[]) {
@@ -108,7 +118,7 @@ function median(sorted: number[]) {
 // This guard affects only the comparison, never the stored measurements.
 const halfTurnRoundoff = 4 * 2 ** -45
 
-function summarize(channel: Channel, frames: SampleFrame[], minimum: number): StandingTemporalResult {
+function summarize<Key extends MeasurementKey>(channel: Channel<Key>, frames: SampleFrame<Key>[], minimum: number): TemporalResult<Key> {
   const applicable = frames.filter(frame => frame.view === channel.key.view)
   const values = applicable.flatMap(frame => frame.values.get(channel) ?? []).sort((a, b) => a - b)
   const counts = {
@@ -152,24 +162,35 @@ function checkedSession({ sessionId, frameSize }: StandingTemporalSession) {
   return { sessionId, frameSize: { ...frameSize } }
 }
 
+export function createStandingTemporalAggregator(
+  config: StandingTemporalConfig, initial: StandingTemporalSession,
+): StandingTemporalAggregator {
+  return createMeasurementTemporalAggregator<StandingMeasurementKey, StandingView>(config, initial, catalogue())
+}
+
 /**
  * Submit one complete view per distinct frame (including empty detections).
  * Use one monotonic millisecond clock. Never re-tag delayed frames on delivery.
  * The inclusive time window and frame capacity apply across all views.
  * Each snapshot reports all channels, including views with no retained frames.
  */
-export function createStandingTemporalAggregator(
+export function createMeasurementTemporalAggregator<Key extends MeasurementKey, View extends string = Key['view']>(
   { windowMs, maxFrames, minValidSamples }: StandingTemporalConfig,
   initial: StandingTemporalSession,
-): StandingTemporalAggregator {
+  channels: readonly Channel<Key>[],
+): MeasurementTemporalAggregator<Key, View> {
   if (!Number.isFinite(windowMs) || windowMs <= 0 || !Number.isSafeInteger(maxFrames) || maxFrames < 1 ||
       !Number.isSafeInteger(minValidSamples) || minValidSamples < 1 || minValidSamples > maxFrames) {
     throw new RangeError('Invalid temporal aggregation parameters')
   }
-  const { channels, lookup, views } = catalogue()
+  const lookup = new Map<string, Channel<Key>>()
+  const views = new Set(channels.map(({ key }) => key.view))
+  for (const channel of channels) {
+    for (const observationId of channel.ids) lookup.set(identity({ ...channel.key, observationId }), channel)
+  }
   let session = checkedSession(initial)
   let generation = Symbol()
-  const frames: SampleFrame[] = []
+  const frames: SampleFrame<Key>[] = []
   let lastId = -1
   let lastTime = -1
   let clock = 0
@@ -205,13 +226,13 @@ export function createStandingTemporalAggregator(
 
       // Stage the entire frame before advancing time. A finite reading can fill a
       // missing alias. Different finite values reject the frame in either order.
-      const values = new Map<Channel, number>()
+      const values = new Map<Channel<Key>, number>()
       for (const observation of observations) {
         const channel = lookup.get(identity(observation))
         if (!channel || observation.view !== view || observation.validationStatus !== 'unvalidated') {
           return { accepted: false, reason: 'incompatible-observation' }
         }
-        if (observation.availability !== 'available' || !Number.isFinite(observation.value)) continue
+        if (observation.availability !== 'available' || observation.value === null || !Number.isFinite(observation.value)) continue
         if (values.has(channel) && values.get(channel) !== observation.value) {
           return { accepted: false, reason: 'conflicting-observations' }
         }

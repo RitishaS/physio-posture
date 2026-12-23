@@ -1,7 +1,7 @@
 import { selectStandingSide, type FrameSize, type StandingLandmark } from '../standing/geometry'
 import type { StandingObservationResult, StandingView } from '../standing/observations'
 
-type Channel = Pick<StandingObservationResult, 'view' | 'observationId' | 'side'>
+type Channel = { view: string; observationId: string; side: string }
 export const channelKey = (row: Channel) => [row.view, row.observationId, row.side].join('/')
 
 export interface StandingFrame {
@@ -20,6 +20,12 @@ export interface StandingDrawing {
   end: Point
   reference: 'horizontal' | 'vertical' | 'continuation' | 'included'
   proximal?: Point
+}
+
+export interface AngleDrawingFrame {
+  size: FrameSize
+  drawings: readonly StandingDrawing[]
+  isCurrent: () => boolean
 }
 
 // Only resolve drawing anchors. Quality, direction and magnitude come from

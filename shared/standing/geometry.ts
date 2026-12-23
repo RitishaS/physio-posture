@@ -112,6 +112,25 @@ export function includedImageAngle(
   return unavailable(angle.reason)
 }
 
+/** Unsigned 2D included angle using the cross and dot products of the rays at B. */
+export function includedImageAngleAtan2(
+  frame: FrameSize, a: StandingLandmark, b: StandingLandmark, c: StandingLandmark,
+): GeometryResult<'deg'> {
+  const checked = validate(frame, a, b, c)
+  if (checked.status === 'unavailable') return checked
+  const [start, vertex, end] = checked.points
+  const u = segment(vertex, start, frame)
+  if (u.status === 'unavailable') return u
+  const v = segment(vertex, end, frame)
+  if (v.status === 'unavailable') return v
+  // Unit rays give the same angle and keep the products within finite bounds.
+  const ux = u.x / u.length
+  const uy = u.y / u.length
+  const vx = v.x / v.length
+  const vy = v.y / v.length
+  return { status: 'available', value: Math.atan2(Math.abs(ux * vy - uy * vx), ux * vx + uy * vy) * 180 / Math.PI, unit: 'deg' }
+}
+
 /** Ordered A to B, typically anatomical left to right. Positive when B is lower.
  * Using |dx| keeps the sign independent of which endpoint is screen-left.
  * Level is 0 degrees and vertical is +/-90 degrees. */
