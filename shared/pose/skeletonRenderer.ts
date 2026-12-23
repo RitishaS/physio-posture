@@ -7,7 +7,7 @@ import { getPostureLandmarks, measurePostureDeviations } from './postureDeviatio
 import type { PostureDeviation } from './postureDeviation'
 import { getVisualizationPolicy } from './postureVisualization'
 import type { VisualizationMode, VisualizationView } from './postureVisualization'
-import { standingDrawings, type StandingDrawing, type StandingFrame } from './standingVisualization'
+import { standingDrawings, type AngleDrawingFrame, type StandingDrawing, type StandingFrame } from './standingVisualization'
 
 type Landmarks = readonly (Readonly<NormalizedLandmark> | undefined)[]
 type ImagePoint = Pick<NormalizedLandmark, 'x' | 'y'>
@@ -440,10 +440,13 @@ export function createSkeletonRenderer(
   let measurements: JointMeasurements | undefined
   let measurementMethod: MeasurementMethod | undefined
   let selection: readonly string[] | undefined
-  let standingFrame: StandingFrame | undefined
+  let standingFrame: StandingFrame | AngleDrawingFrame | undefined
+  let frameWidth = 0
+  let frameHeight = 0
   let mirrored = initiallyMirrored
   let staticSkeletonVisible = true
   let allLandmarksVisible = false
+  let landmarkMarkersVisible = true
   let referenceLinesVisible = false
   let deviationLinesVisible = false
   let visualization = getVisualizationPolicy('general', '')
@@ -473,8 +476,8 @@ export function createSkeletonRenderer(
       if (standingFrame && (!standingFrame.isCurrent() || standingFrame.size.width !== video.videoWidth ||
           standingFrame.size.height !== video.videoHeight)) {
         standingFrame = undefined
-        landmarks = undefined
       }
+      if (frameWidth !== video.videoWidth || frameHeight !== video.videoHeight) landmarks = undefined
       const rect = containedVideoRect(width, height, video.videoWidth, video.videoHeight)
       if (!landmarks?.length || !rect || !pixelWidth || !pixelHeight) return
 
@@ -490,7 +493,8 @@ export function createSkeletonRenderer(
         return project(landmark)
       })
       const headToShoulder = visualization.skeleton ? undefined : getHeadToShoulderSegment(landmarks, visibilityThreshold)
-      const posture = !visualization.skeleton && visualization.deviations.length && (referenceLinesVisible || deviationLinesVisible)
+      const posture = !visualization.skeleton && selection === undefined && visualization.deviations.length &&
+        (referenceLinesVisible || deviationLinesVisible)
         ? getPostureLandmarks(landmarks)
         : undefined
       const deviations = deviationLinesVisible && posture
@@ -511,6 +515,13 @@ export function createSkeletonRenderer(
         }
       }
 
+      const selected = selection
+      const drawings = selected?.length && standingFrame
+        ? 'drawings' in standingFrame
+          ? standingFrame.drawings.filter(({ key }) => selected.includes(key))
+          : standingDrawings(standingFrame, landmarks, selected)
+        : []
+
       context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0)
       context.save()
       try {
@@ -522,9 +533,7 @@ export function createSkeletonRenderer(
           drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
             staticSkeletonVisible, allLandmarksVisible, referenceLinesVisible, deviationLinesVisible, bodyGuide,
             visibilityThreshold, video, staticAngleLabels ? { width, height } : undefined, selection !== undefined)
-          if (selection?.length && standingFrame) {
-            drawStanding(context, standingDrawings(standingFrame, landmarks, selection), project, rect, mirrored)
-          }
+          drawStanding(context, drawings, project, rect, mirrored)
           return
         }
 
@@ -560,14 +569,17 @@ export function createSkeletonRenderer(
           drawDeviations(context, annotations, Math.min(rect.width, rect.height) * 0.08)
         }
 
-        context.fillStyle = '#ffffff'
-        context.beginPath()
-        for (const point of points) {
-          if (!point) continue
-          context.moveTo(point.x + 3, point.y)
-          context.arc(point.x, point.y, 3, 0, 2 * Math.PI)
+        if (landmarkMarkersVisible) {
+          context.fillStyle = '#ffffff'
+          context.beginPath()
+          for (const point of points) {
+            if (!point) continue
+            context.moveTo(point.x + 3, point.y)
+            context.arc(point.x, point.y, 3, 0, 2 * Math.PI)
+          }
+          context.fill()
         }
-        context.fill()
+        drawStanding(context, drawings, project, rect, mirrored)
         if (measurements && visualization.joints.length && measurementMethod === 'image') {
           drawAngleArcs(context, points, measurements, visualization.joints, Math.min(rect.width, rect.height) * 0.08, mirrored)
         }
@@ -589,12 +601,14 @@ export function createSkeletonRenderer(
   }
 
   function render(nextLandmarks?: Landmarks, nextMeasurements?: JointMeasurements, nextMethod?: MeasurementMethod,
-    frame?: StandingFrame) {
+    frame?: StandingFrame | AngleDrawingFrame) {
     if (disposed || failed) return
     // Redraws must use the same coordinates and values even if inference reuses its buffers.
-    standingFrame = frame && { ...frame, size: { ...frame.size },
-      observations: frame.observations.map(value => ({ ...value })) }
+    standingFrame = frame && ('drawings' in frame ? frame : { ...frame, size: { ...frame.size },
+      observations: frame.observations.map(value => ({ ...value })) })
     landmarks = frame ? nextLandmarks?.map(point => point && { ...point }) : nextLandmarks
+    frameWidth = video.videoWidth
+    frameHeight = video.videoHeight
     measurements = nextMeasurements
     measurementMethod = nextMethod
     redraw()
@@ -630,11 +644,13 @@ export function createSkeletonRenderer(
     setStandingSelection(next?: readonly string[]) {
       if (selection === next) return
       selection = next
-      if (!next && standingFrame) return render()
+      if (!next) standingFrame = undefined
       redraw()
     },
     clearStandingFrame() {
-      if (standingFrame) render()
+      if (!standingFrame) return
+      standingFrame = undefined
+      redraw()
     },
     setVisualization(mode: VisualizationMode, view: VisualizationView) {
       const next = getVisualizationPolicy(mode, view)
@@ -661,6 +677,11 @@ export function createSkeletonRenderer(
     setAllLandmarksVisible(visible: boolean) {
       if (visible === allLandmarksVisible) return
       allLandmarksVisible = visible
+      redraw()
+    },
+    setLandmarkMarkersVisible(visible: boolean) {
+      if (visible === landmarkMarkersVisible) return
+      landmarkMarkersVisible = visible
       redraw()
     },
     setMirrored(enabled: boolean) {

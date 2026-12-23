@@ -126,6 +126,7 @@
   aspect-ratio: 16 / 9;
   width: 100%;
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -139,10 +140,11 @@
 }
 .camera-surface :is(video, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; }
 .camera-surface video { object-fit: contain; }
-.camera-surface canvas { pointer-events: none; }
+.camera-surface canvas { z-index: 1; pointer-events: none; }
 .camera-surface .camera-mirrored { transform: scaleX(-1); }
 .camera-surface span {
   position: absolute;
+  z-index: 2;
   top: .75rem;
   left: 1rem;
   padding: .2rem .55rem;

@@ -145,7 +145,7 @@ describe('Selected Standing angles', () => {
     actual.renderer.clearStandingFrame()
     vi.clearAllMocks()
     actual.resize()
-    expect(actual.context.arc).not.toHaveBeenCalled()
+    expect(actual.context.arc).toHaveBeenCalled()
     expect(actual.context.fillText).not.toHaveBeenCalled()
   })
 
@@ -271,6 +271,8 @@ describe('Selected Standing angles', () => {
     expire()
     vi.clearAllMocks()
     resize()
+    expect(context.arc).toHaveBeenCalled()
+    expect(arcs()).toHaveLength(0)
     renderer.setMirrored(true)
     select('hip-knee-ankle')
     expect(context.fillText).not.toHaveBeenCalled()
@@ -289,16 +291,38 @@ describe('Selected Standing angles', () => {
     renderer.clearStandingFrame()
     resize()
     expect(context.fillText).not.toHaveBeenCalled()
+    expect(context.lineTo).toHaveBeenCalled()
     render()
     vi.clearAllMocks()
     renderer.render()
     resize()
     expect(context.fillText).not.toHaveBeenCalled()
+    expect(context.lineTo).not.toHaveBeenCalled()
   })
 })
 
 describe('Skeleton renderer', () => {
   const views = ['front', 'rear', 'left_side', 'right_side'] as const
+
+  it('keeps the skeleton when landmark markers are hidden and drops old coordinates on a video resize', () => {
+    const s = setup()
+    const renderer = s.create()
+    renderer.setLandmarkMarkersVisible(false)
+    renderer.render(headAndShoulders())
+    expect(s.context.lineTo).toHaveBeenCalled()
+    expect(s.context.arc).not.toHaveBeenCalled()
+    vi.clearAllMocks()
+    s.video.videoWidth = 480
+    s.video.dispatchEvent(new Event('resize'))
+    expect(s.context.clearRect).toHaveBeenCalled()
+    expect(s.context.lineTo).not.toHaveBeenCalled()
+    s.video.videoWidth = 640
+    renderer.setLandmarkMarkersVisible(true)
+    expect(s.context.arc).not.toHaveBeenCalled()
+    renderer.render(headAndShoulders())
+    expect(s.context.arc).toHaveBeenCalledTimes(4)
+    renderer.dispose()
+  })
 
   it('updates mirror and skeleton visibility while preserving separately enabled static guides', () => {
     const { create, context } = setup()
