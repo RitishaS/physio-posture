@@ -3,6 +3,8 @@ import StandingSavedMeasurements from './StandingSavedMeasurements'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { createStandingLive, liveSettings, standingView } from './standingLive'
 import StandingMeasurementPanel from './StandingMeasurementPanel'
+import CobraMeasurementPanel, { CobraCameraSide } from './CobraMeasurementPanel'
+import { createCobraLive } from './cobraLive'
 import { standingSelection } from './standingSelection'
 import { Link, useNavigate } from 'react-router'
 import { assessments, staticPosture, type AssessmentStep, type SelfAssessmentConfig } from '../self-assessment/selfAssessment'
@@ -20,6 +22,8 @@ import type {
   AssessmentExecution as AssessmentExecutionRecord, AssessmentStepResult, ExecutionStatus, PreviewAngles, PreviousPoseResult,
 } from './executionState'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import { cobraChannels, type CobraSide } from '../../../../shared/pose/cobraMeasurements'
+import { channelKey } from '../../../../shared/pose/standingVisualization'
 import './Assessment.css'
 import './AssessmentExecution.css'
 
@@ -71,7 +75,10 @@ export default function AssessmentExecution({
   const liveView = useRef<View | undefined>(undefined)
   const [live] = useState(() => createStandingLive())
   const [selectedAngles, dispatchAngles] = useReducer(standingSelection, [])
-  const [showLandmarks, setShowLandmarks] = useState(false)
+  const [cobraLive] = useState(() => createCobraLive())
+  const [cobraSide, setCobraSide] = useState<CobraSide>()
+  const [cobraAngles, setCobraAngles] = useState<readonly string[]>([])
+  const [showLandmarks, setShowLandmarks] = useState<boolean>()
   const completionStarted = useRef(false)
   const [completionSaveFailed, setCompletionSaveFailed] = useState(false)
   const [previous, setPrevious] = useState<{ id: string; value: PreviousPoseResult | null }>()
@@ -86,15 +93,17 @@ export default function AssessmentExecution({
   const pose = assessmentId ? assessments.get(assessmentId) : undefined
   const view = assessmentId ? executionView(assessmentId) : undefined
   const cervical = isCervical(assessmentId ?? '')
+  const cobra = assessmentId === 'cobra'
   liveView.current = view
   const previousResult = previous?.id === assessmentId ? previous?.value : undefined
   const progress = executionProgress(results)
   const cameraLive = camera.status === 'live'
   const personDetected = poseStatus.diagnostics?.personDetected === true
   const measurementView = standingView(assessmentId)
-  const activeView = cameraLive && foreground && !accessLost && !ending && !busy && !completionSaveFailed &&
+  const measuring = cameraLive && foreground && !accessLost && !ending && !busy && !completionSaveFailed &&
     (phase === 'positioning' || phase === 'countdown' || (phase === 'performing' && !paused))
-    ? measurementView : undefined
+  const activeView = measuring ? measurementView : undefined
+  const activeCobraSide = measuring && cobra && capture ? cobraSide : undefined
 
   // Even adjacent steps with the same view and every new hold need fresh samples.
   useLayoutEffect(() => {
@@ -111,8 +120,27 @@ export default function AssessmentExecution({
   useLayoutEffect(() => {
     dispatchAngles({ type: 'clear' })
   }, [camera, measurementView, index, currentResult?.attempts, capture?.id, execution?.id, finished])
-  const previewPreferences = useMemo(() => ({ ...initialState.preferences, landmarks: showLandmarks }),
-    [showLandmarks])
+  useLayoutEffect(() => {
+    if (!activeCobraSide) return
+    cobraLive.select(activeCobraSide)
+    const timer = window.setInterval(cobraLive.refresh, liveSettings.refreshMs)
+    return () => {
+      window.clearInterval(timer)
+      cobraLive.select()
+    }
+  }, [cobraLive, activeCobraSide, index, currentResult?.attempts, camera, capture?.id, execution?.id])
+  useLayoutEffect(() => {
+    setCobraSide(undefined)
+    setCobraAngles([])
+  }, [index])
+
+  function chooseCobraSide(side: CobraSide) {
+    setCobraSide(side)
+    setCobraAngles(cobraChannels(side).map(({ key }) => channelKey(key)))
+  }
+  const landmarksVisible = showLandmarks ?? cobra
+  const previewPreferences = useMemo(() => ({ ...initialState.preferences, landmarks: landmarksVisible }),
+    [landmarksVisible])
   const ready = cameraLive && personDetected && foreground && !accessLost && !ending
   const reviewing = phase === 'review'
 
@@ -146,11 +174,12 @@ export default function AssessmentExecution({
   useEffect(() => {
     const visibility = () => {
       live.invalidate()
+      cobraLive.invalidate()
       setForeground(!document.hidden)
     }
     document.addEventListener('visibilitychange', visibility)
     return () => document.removeEventListener('visibilitychange', visibility)
-  }, [live])
+  }, [live, cobraLive])
 
   useEffect(() => {
     if (!assessmentId || reviewing) return
@@ -614,23 +643,29 @@ export default function AssessmentExecution({
           </div>
           <progress className="execution-session-progress" aria-label="Session progress"
             value={progress.completed + progress.skipped} max={steps.length} />
-          {!accessLost && !ending ? <CameraPreview mode={cervical ? 'landmarks' : view ? 'standing' : 'general'} view={view ?? 'front'}
+          {cobra && !accessLost && !ending && <CobraCameraSide side={cobraSide}
+            onChange={chooseCobraSide} disabled={finished || busy} />}
+          {!accessLost && !ending ? <CameraPreview mode={cobra ? 'cobra' : cervical ? 'landmarks' : view ? 'standing' : 'general'}
+            view={(cobra ? cobraSide : view) ?? 'front'}
             preferences={previewPreferences} enabled lockModel={phase !== 'positioning'}
-            authorizeStart={authorizeCamera} onCameraState={handleCameraState} onPoseStatus={setPoseStatus} standingLive={live}
-            onFrame={handleFrame} staticAngleLabels selectedAngles={selectedAngles}
-            viewLabel={view ? undefined : 'Live posture preview'}
+            authorizeStart={authorizeCamera} onCameraState={handleCameraState} onPoseStatus={setPoseStatus}
+            standingLive={live} cobraLive={cobraLive} onFrame={handleFrame} staticAngleLabels
+            selectedAngles={cobra ? cobraAngles : selectedAngles}
+            viewLabel={view || (cobra && cobraSide) ? undefined : cobra ? 'Lateral camera view' : 'Live posture preview'}
             help="Video and raw landmarks stay in this browser." /> :
             <div className="camera-surface"><h2>Camera stopped</h2></div>}
 
           {cameraLive && !accessLost && !ending && <div className="execution-live-readout">
             <div className="execution-progress-heading">
-              <h3>{measurementView ? 'Live Standing measurements' : 'Live preview measurements'}</h3>
+              <h3>{cobra ? 'Live Cobra measurements' : measurementView ? 'Live Standing measurements' : 'Live preview measurements'}</h3>
               <label className="execution-landmarks">
-                <input type="checkbox" checked={showLandmarks} onChange={event => setShowLandmarks(event.target.checked)} />
+                <input type="checkbox" checked={landmarksVisible} onChange={event => setShowLandmarks(event.target.checked)} />
                 Show landmarks
               </label>
             </div>
-            {measurementView ? <StandingMeasurementPanel live={live} view={measurementView}
+            {cobra ? <CobraMeasurementPanel live={cobraLive} side={cobraSide}
+              selected={cobraAngles} onSelect={setCobraAngles} disabled={finished || busy} />
+              : measurementView ? <StandingMeasurementPanel live={live} view={measurementView}
               selected={selectedAngles} dispatch={dispatchAngles} disabled={finished || busy} />
               : <PreviewMeasurements assessmentId={currentStep.assessment_id} />}
           </div>}
@@ -796,6 +831,7 @@ function PreviewMeasurements({ assessmentId, angles = {} }: {
 }) {
   const view = executionView(assessmentId)
   if (isCervical(assessmentId)) return <span>Cervical ROM: {cervicalAvailability}</span>
+  if (assessmentId === 'cobra') return <span>Cobra angles are available during live camera preview.</span>
   if (!view) return <span>Unavailable for this pose</span>
   return <ul className="execution-measurements"
     aria-label="Unverified image-plane angles from the final hold frame">

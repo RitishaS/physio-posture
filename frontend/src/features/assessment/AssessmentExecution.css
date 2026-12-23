@@ -159,6 +159,7 @@
   padding-block: var(--space-2);
 }
 .standing-live-values strong { font-variant-numeric: tabular-nums; font-weight: 600; margin-left: auto; }
+.measurement-unavailable-detail { flex-basis: 100%; color: var(--secondary); }
 .standing-diagnostics { margin-top: var(--space-3); font-size: .875rem; }
 .standing-diagnostics summary { cursor: pointer; font-weight: 600; }
 .standing-diagnostics-table { overflow-x: auto; }

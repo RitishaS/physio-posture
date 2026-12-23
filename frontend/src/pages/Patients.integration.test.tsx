@@ -473,10 +473,13 @@ function clinicalControls(send: Awaited<ReturnType<typeof connect>>['send']) {
       box(x,y,w,h);
     };
     const arc = ctx.arc.bind(ctx);
+    const line = ctx.lineTo.bind(ctx);
     ctx.clearRect = (...args) => {
       window.angleLabels = [];
       window.labelBoxes = [];
       window.sweeps = [];
+      window.landmarkMarkers = [];
+      window.skeletonLines = 0;
       clear(...args);
     };
     ctx.fillText = (text, ...args) => {
@@ -485,7 +488,12 @@ function clinicalControls(send: Awaited<ReturnType<typeof connect>>['send']) {
     };
     ctx.arc = (...args) => {
       if (args.length === 6) window.sweeps.push(args[4] - args[3]);
+      else window.landmarkMarkers.push(args.slice(0, 2));
       arc(...args);
+    };
+    ctx.lineTo = (...args) => {
+      window.skeletonLines++;
+      line(...args);
     };
     navigator.mediaDevices.getUserMedia = async () => {
       const source = document.createElement('canvas');
@@ -1084,8 +1092,12 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Start Camera')
     await waitFor('document.querySelector(".camera-surface video").videoWidth === 320')
     await text('No person detected')
-    await text('Unavailable for this pose')
-    expect(await evaluate('document.querySelector(".standing-live-values")')).toBeNull()
+    await text('Live Cobra measurements')
+    await text('Unvalidated 2D geometric measurements')
+    const cobraRows = 'Array.from(document.querySelectorAll("[aria-describedby=cobra-source] li"))'
+    await waitFor(cobraRows + '.length === 6 && ' + cobraRows + '.every(row => row.innerText.includes("Unavailable"))')
+    expect(await evaluate('document.querySelector("[aria-describedby=cobra-source] input").matches(":disabled")')).toBe(true)
+    expect(await evaluate(cobraRows + '[0].innerText')).toContain('Select the camera-facing side.')
     if (hasLiteModel) {
       await fill('select[name="poseModel"]', 'lite')
       await text('No person detected')
@@ -1096,6 +1108,41 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
       expect(await evaluate('window.testTracks[0].readyState')).toBe('live')
     }
     expect(await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.textContent.trim() === "Start 3-second countdown").disabled')).toBe(true)
+    await evaluate(`(() => {
+      const point = (x, y, visibility = 1) => ({ x, y, z: 0, visibility });
+      const landmarks = window.standingFixture = Array.from({ length: 33 }, () => point(.5, .5, 0));
+      landmarks[11] = point(.2, .25);
+      landmarks[13] = point(.2, .5);
+      landmarks[15] = point(.35, .5);
+      landmarks[23] = point(.45, .5);
+      landmarks[25] = point(.7, .5);
+      landmarks[27] = point(.7, .75);
+      landmarks[31] = point(.85, .75);
+    })()`)
+    await waitFor('window.landmarkMarkers.length === 7 && window.skeletonLines > 0')
+    expect(await evaluate('document.querySelector("[aria-describedby=cobra-source] input").matches(":disabled")')).toBe(true)
+    expect(await evaluate('window.angleLabels')).toEqual([])
+    const firstMarker = await evaluate('window.landmarkMarkers[0]')
+    await evaluate('window.standingFixture[11].x = .25')
+    await waitFor('window.landmarkMarkers[0]?.[0] > ' + firstMarker[0])
+    await evaluate('window.standingFixture[11].x = .2')
+    await evaluate(`document.querySelector('input[name=cobraCameraSide][value=left]').click()`)
+    await waitFor(cobraRows + '.every(row => row.innerText.includes(" · Available"))')
+    await waitFor('window.angleLabels.length === 6')
+    expect(await evaluate('window.angleLabels')).toEqual(expect.arrayContaining(['L Elbow 90.0°', 'L Trunk 36.9°']))
+    await clickText('Clear All')
+    await waitFor('window.angleLabels.length === 0')
+    await clickText('Select All')
+    await waitFor('window.angleLabels.length === 6')
+    await evaluate('window.standingFixture[15] = undefined')
+    await waitFor(cobraRows + '[0].innerText.includes("A required landmark is missing.") && window.angleLabels.length === 5')
+    await evaluate('window.standingFixture[15] = { x: .35, y: .5, z: 0, visibility: 1 }')
+    await waitFor(cobraRows + '[0].innerText.includes(" · Available") && window.angleLabels.length === 6')
+    await evaluate(`document.querySelector('input[name=cobraCameraSide][value=right]').click()`)
+    await waitFor(cobraRows + '.every(row => row.innerText.includes("Unavailable")) && window.angleLabels.length === 0')
+    await waitFor('window.landmarkMarkers.length === 7 && window.skeletonLines > 0')
+    expect(await evaluate('window.testTracks.length')).toBe(1)
+
     await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
       ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
     await text('Person detected')
@@ -1104,6 +1151,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await evaluate('window.standingFixture = []')
     await waitFor('!document.querySelector(".execution-countdown")')
     await text('Patient visibility is poor')
+    await waitFor('window.landmarkMarkers.length === 0 && window.skeletonLines === 0')
     await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
       ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')

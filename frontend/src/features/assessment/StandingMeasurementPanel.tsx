@@ -1,8 +1,8 @@
-import { useMemo, useState, useSyncExternalStore, type Dispatch } from 'react'
+import { useMemo, useState, useSyncExternalStore, type Dispatch, type ReactNode } from 'react'
 import { defaultMeasurementVisibility } from '../../../../shared/pose/measurementQuality'
 import { standingDisplayCatalogue, type StandingView } from '../../../../shared/standing/observations'
 import { channelKey } from '../../../../shared/pose/standingVisualization'
-import { liveSettings, type StandingLive } from './standingLive'
+import { liveSettings, type LiveReading, type StandingLive } from './standingLive'
 import type { SelectionAction } from './standingSelection'
 
 const anteriorRows = standingDisplayCatalogue('anterior')
@@ -14,40 +14,69 @@ export default function StandingMeasurementPanel({ live, view, selected, dispatc
   dispatch: Dispatch<SelectionAction>
   disabled: boolean
 }) {
-  const values = useSyncExternalStore(live.subscribe, live.snapshot)
-  const rows = useMemo(() => standingDisplayCatalogue(view), [view])
+  const rows = useMemo(() => standingDisplayCatalogue(view).map(row => ({
+    key: channelKey(row), label: row.label + (row.side === 'bilateral' ? '' : ' · ' + row.side),
+  })), [view])
   const [showDiagnostics, setShowDiagnostics] = useState(false)
-  return <fieldset className="standing-controls" disabled={disabled}>
-    <legend>Show angles on camera</legend>
-    <p id="standing-source">Camera labels show the current frame. The list shows <b>rolling medians</b>
-      {' '}over {liveSettings.windowMs / 1000} seconds with at least {liveSettings.minValidSamples} valid samples.</p>
-    <div className="standing-actions assessment-buttons">
-      <span role="status">{selected.length} of {rows.length} selected</span>
-      <button type="button" disabled={selected.length === rows.length}
-        onClick={() => dispatch({ type: 'all', view })}>Select All</button>
-      <button type="button" disabled={!selected.length}
-        onClick={() => dispatch({ type: 'clear' })}>Clear All</button>
-    </div>
-    <ul className="standing-live-values" aria-label="Rolling median angles" aria-describedby="standing-source">
-      {rows.map((row, i) => {
-        const key = channelKey(row)
-        const value = values[i]
-        return <li key={key}>
-          <label>
-            <input type="checkbox" checked={selected.includes(key)}
-              onChange={() => dispatch({ type: 'toggle', view, key })} />
-            {row.label}{row.side === 'bilateral' ? '' : ' · ' + row.side}
-          </label>
-          <strong>{value == null ? 'Unavailable' : value.toFixed(1) + '°'}</strong>
-        </li>
-      })}
-    </ul>
-    <p>Unvalidated image-plane geometric proxies</p>
+  const values = useSyncExternalStore(live.subscribe, live.snapshot)
+  return <LiveMeasurementControls values={values} rows={rows} selected={selected} disabled={disabled}
+    onSelectAll={() => dispatch({ type: 'all', view })} onClear={() => dispatch({ type: 'clear' })}
+    onToggle={key => dispatch({ type: 'toggle', view, key })} sourceId="standing-source"
+    validationLabel="Unvalidated image-plane geometric proxies">
     {view === 'anterior' && !disabled && <details className="standing-diagnostics"
       onToggle={event => setShowDiagnostics(event.currentTarget.open)}>
       <summary>Anterior measurement diagnostics</summary>
       {showDiagnostics && <AnteriorDiagnostics live={live} />}
     </details>}
+  </LiveMeasurementControls>
+}
+
+export function LiveMeasurementControls({
+  values, rows, selected, disabled, onSelectAll, onClear, onToggle, sourceId, validationLabel,
+  showAvailable, currentFrames, details, children,
+}: {
+  values: readonly LiveReading[]
+  rows: readonly { key: string; label: string }[]
+  selected: readonly string[]
+  disabled: boolean
+  onSelectAll: () => void
+  onClear: () => void
+  onToggle: (key: string) => void
+  sourceId: string
+  validationLabel: string
+  showAvailable?: boolean
+  currentFrames?: readonly LiveReading[]
+  details?: readonly (string | undefined)[]
+  children?: ReactNode
+}) {
+  return <fieldset className="standing-controls" disabled={disabled}>
+    <legend>Show angles on camera</legend>
+    <p id={sourceId}>Camera labels show the current frame. The list shows <b>rolling medians</b>
+      {' '}over {liveSettings.windowMs / 1000} seconds with at least {liveSettings.minValidSamples} valid samples.
+      {currentFrames && ' A valid current-frame angle is shown while the median is unavailable.'}</p>
+    <div className="standing-actions assessment-buttons">
+      <span role="status">{selected.length} of {rows.length} selected</span>
+      <button type="button" disabled={selected.length === rows.length} onClick={onSelectAll}>Select All</button>
+      <button type="button" disabled={!selected.length} onClick={onClear}>Clear All</button>
+    </div>
+    <ul className="standing-live-values" aria-label="Rolling median angles" aria-describedby={sourceId}>
+      {rows.map(({ key, label }, i) => {
+        const value = values[i]
+        const current = currentFrames?.[i]
+        return <li key={key}>
+          <label>
+            <input type="checkbox" checked={selected.includes(key)}
+              onChange={() => onToggle(key)} />
+            {label}
+          </label>
+          <strong>{value != null ? value.toFixed(1) + '°' + (showAvailable ? ' · Available' : '')
+            : current != null ? current.toFixed(1) + '° · Current frame' : 'Unavailable'}</strong>
+          {details?.[i] && <small className="measurement-unavailable-detail">{details[i]}</small>}
+        </li>
+      })}
+    </ul>
+    <p>{validationLabel}</p>
+    {children}
   </fieldset>
 }
 
