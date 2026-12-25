@@ -654,6 +654,62 @@ def test_retake_only_resets_one_step(execution_client, monkeypatch, other_status
                                       status="in_progress")).status_code == 422
 
 
+def test_full_comparison_includes_saved_standing_medians_separately_from_previews():
+    from app.assessment_comparisons import build_comparison
+    from app.report_pdf import render_comparison_pdf
+    from app.schemas.assessment_executions import AssessmentExecutionDetails
+    from test_standing_measurements import snapshot
+
+    patient = Patient(id=uuid4(), full_name="Synthetic Patient")
+
+    def completed(day, preview, knee, trunk, *, ankle_unavailable=False):
+        execution_id = uuid4()
+        step = dict(PLAN[1], sequence=1)
+        saved = snapshot("left-lateral", execution_id)
+        for row, value in zip(saved["measurements"][:2], (knee, trunk), strict=True):
+            row["value"] = value
+            row["quality"].update(minimum=value, maximum=value)
+        if ankle_unavailable:
+            ankle = saved["measurements"][-1]
+            ankle.update(availability="unavailable", value=None, unavailable_reason="insufficient-valid-samples")
+            ankle["quality"].update(valid_samples=3, minimum=None, maximum=None, median_absolute_deviation=None)
+        hold = result(step, status="completed", elapsed_seconds=8, detected_samples=6, landmark_count=33,
+                      unavailable_reason="protocol-unapproved", preview_angles={"trunk": preview},
+                      standing_measurements=saved)
+        recorded = datetime(2026, 1, day, tzinfo=UTC)
+        return AssessmentExecutionDetails(
+            id=execution_id, patient_id=patient.id, category="static-posture", config_revision=1,
+            steps=[step], results=[hold], status="completed", revision=1, created_at=recorded,
+            updated_at=recorded, finalized=True, reviewed_by=uuid4(),
+        )
+
+    previous = completed(1, 8, 0, 179)
+    current = completed(2, 9, -2.5, -179, ankle_unavailable=True)
+    comparison = build_comparison(patient, current, previous)
+    rows = comparison.rows
+    assert len(rows) == 6
+    preview, knee, trunk, *_, ankle = rows
+    assert "preview" in preview.parameter and preview.difference == "+1°"
+    assert "Knee deviation (left) · L10/L11" in knee.parameter
+    assert "unvalidated" in knee.parameter
+    assert (knee.previous, knee.current, knee.difference, knee.comparable) == ("0°", "-2.5°", "-2.5°", True)
+    assert "Trunk inclination (left)" in trunk.parameter
+    assert (trunk.previous, trunk.current) == ("179°", "-179°")
+    assert not trunk.comparable and trunk.difference == "Ambiguous angular difference"
+    assert not ankle.comparable and ankle.current == "Unavailable in current assessment"
+
+    pdf = PdfReader(BytesIO(render_comparison_pdf(comparison)))
+    content = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
+    assert "Knee deviation (left) · L10/L11" in content
+    assert "+1°" in content and "-2.5°" in content
+
+    previous.results[0].standing_measurements = None
+    legacy_rows = build_comparison(patient, previous, current).rows
+    assert legacy_rows[0] == preview
+    assert legacy_rows[1].previous == "Not recorded in previous assessment"
+    assert not legacy_rows[1].comparable
+
+
 def test_patient_comparison_preview_and_pdf_use_completed_saved_results(execution_client, postgres):
     client, clinician_id, patient_id, capture_id = execution_client
     config = f"/api/clinician/patients/{patient_id}/self-assessment/static-posture"
