@@ -33,6 +33,7 @@ const normalPoseDiagnostics = /^(Graph (successfully started running|finished cl
 async function serveClinicalFixture({ authenticated = true, standingOnly = false, replay = false, empty = false } = {}) {
   const clinicalPatientId = 'c915e72d-4c79-4d86-b345-f9dfdd4f5c2a'
   const snapshotRequests: string[] = []
+  const cobraRequests: string[] = []
   const output = await build({
     define: {
       'import.meta.env.VITE_STANDING_SYNTHETIC_PATIENT_ID': JSON.stringify(clinicalPatientId),
@@ -308,6 +309,10 @@ async function serveClinicalFixture({ authenticated = true, standingOnly = false
       if (execution && request.method === 'PUT') {
         const payload = await body(request)
         if (replay) requests.push(payload)
+        if (payload.results[0]?.cobra_measurements && payload.results[0].attempts === 1) {
+          cobraRequests.push(JSON.stringify(payload))
+          if (cobraRequests.length === 1) return json(response, { detail: 'Synthetic Cobra interruption' }, 503)
+        }
         if (!standingOnly && JSON.stringify(payload).includes('"standing_measurements"')) {
           snapshotRequests.push(JSON.stringify(payload))
           if (snapshotRequests.length === 1) return json(response, { detail: 'Synthetic interruption' }, 503)
@@ -390,7 +395,7 @@ async function serveClinicalFixture({ authenticated = true, standingOnly = false
       executions.set(id, { ...record, id, created_at: new Date(Date.now() + 1000 * executions.size).toISOString() })
       return id
     },
-    snapshotRequests, captureCount: () => captures.size, executions: () => [...executions.values()],
+    snapshotRequests, cobraRequests, captureCount: () => captures.size, executions: () => [...executions.values()],
   }
 }
 
@@ -1028,7 +1033,7 @@ it.skipIf(!browser)('exercises patient workflows, responsive layouts and privacy
 }, 90000)
 
 it.skipIf(!browser || !hasFullModel)('manages clinical patient records and completes their Full Assessment workflow', async () => {
-  const { server, origin, executions, snapshotRequests, modelRequests, captureCount, clinicianPassword, setReportPdf,
+  const { server, origin, executions, snapshotRequests, cobraRequests, modelRequests, captureCount, clinicianPassword, setReportPdf,
     addCompletedExecution } = await serveClinicalFixture()
   const profile = mkdtempSync(join(tmpdir(), 'physio-execution-'))
   const child = spawn(browser!, ['--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
@@ -1219,8 +1224,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await waitFor('window.landmarkMarkers.length === 7 && window.skeletonLines > 0')
     expect(await evaluate('window.testTracks.length')).toBe(1)
 
-    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
-      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await evaluate(`window.cobraPose = window.standingFixture;
+      document.querySelector('input[name=cobraCameraSide][value=left]').click()`)
     await text('Person detected')
     await clickText('Start 3-second countdown')
     await visible('.execution-countdown')
@@ -1228,8 +1233,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await waitFor('!document.querySelector(".execution-countdown")')
     await text('Patient visibility is poor')
     await waitFor('window.landmarkMarkers.length === 0 && window.skeletonLines === 0')
-    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
-      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await evaluate('window.standingFixture = window.cobraPose')
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
     await clickText('Start 3-second countdown')
     await visible('.execution-timer')
@@ -1238,10 +1242,11 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await delay(1100)
     expect(await evaluate('document.querySelector(".execution-timer").textContent')).toBe(pausedAt)
     await clickText('Resume')
+    await waitFor(cobraRows + '.every(row => row.innerText.includes(" · Available"))')
     await evaluate('window.standingFixture = []')
     await text('Hold paused. Bring the patient back into view before resuming.')
-    await evaluate(`window.standingFixture = Array.from({ length: 33 }, () =>
-      ({ x: .5, y: .5, z: 0, visibility: 1 }));`)
+    await waitFor(cobraRows + '.every(row => row.innerText.includes("Last valid reading")) && window.angleLabels.length === 0')
+    await evaluate('window.standingFixture = window.cobraPose')
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Resume" && !button.disabled)')
     await clickText('Resume')
     await text('Timed hold complete')
@@ -1249,8 +1254,29 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Retake this assessment')
     await text('Person detected')
     await waitFor('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Start 3-second countdown" && !button.disabled)')
+    expect(await evaluate(cobraRows + '.some(row => row.innerText.includes("Last valid reading"))')).toBe(false)
+    await evaluate('window.standingFixture[15].visibility = 1')
+    await waitFor(cobraRows + '.every(row => row.innerText.includes(" · Available"))')
     await clickText('Start 3-second countdown')
+    await visible('.execution-timer')
+    await waitFor(cobraRows + '.every(row => row.innerText.includes(" · Available"))')
+    await waitFor('document.querySelector(".execution-timer").textContent === "00:01"')
+    await clickText('Pause')
+    await waitFor(cobraRows + '.every(row => row.innerText.includes("Last valid reading")) && window.angleLabels.length === 0')
+    // Resume with too little time for another qualified window.
+    await evaluate('window.freezeStandingVideo = true')
+    await clickText('Resume')
+    await text('Retry saving result')
+    expect(cobraRequests).toHaveLength(1)
+    await evaluate('window.freezeStandingVideo = false; window.standingFixture[15].visibility = 0')
+    await clickText('Retry saving result')
     await text('Timed hold complete')
+    await evaluate('window.standingFixture = Array.from({ length: 33 }, () => ({ x: .5, y: .5, z: 0, visibility: 1 }))')
+    expect(cobraRequests[1]).toBe(cobraRequests[0])
+    const savedCobra = JSON.parse(cobraRequests[0]).results[0].cobra_measurements
+    expect(savedCobra.side).toBe('left')
+    expect(Object.values(savedCobra.medians).map(value => Number(value).toFixed(1)))
+      .toEqual(['90.0', '53.1', '143.1', '90.0', '90.0', '36.9'])
     await waitFor('document.querySelector("#current-assessment-heading").textContent === "Posture Left View"')
     await text('Configured guidance for the left view.')
     expect(await evaluate('document.querySelector(".execution-next-pose").innerText')).toContain('Cervical Flexion · 1 sec')
@@ -1325,6 +1351,8 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await visible('.execution-review-list .standing-saved')
     expect(await evaluate('document.querySelector(".execution-review-counts").textContent.trim()'))
       .toBe('3 timed holds · 1 skipped · 0 incomplete')
+    expect(await evaluate('Array.from(document.querySelectorAll(".execution-review-step:first-child .execution-measurements li"), row => row.textContent.split(" · ")[1])'))
+      .toEqual(['90.0°', '53.1°', '143.1°', '90.0°', '90.0°', '36.9°'])
     expect(await evaluate('document.querySelectorAll(".execution-review-step")[1].querySelector(".execution-measurements").textContent'))
       .toMatch(/Trunk inclination · [\d.]+° \(unverified\)/)
     await evaluate(`(() => {

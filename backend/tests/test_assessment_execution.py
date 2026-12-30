@@ -274,6 +274,10 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
         "Height": "Not recorded", "Weight": "Not recorded",
     }
     assert "no posture images" in sections["Posture images"]["message"]
+    cobra_fields = sections["Assessment results"]["groups"][0]["fields"]
+    readings = {item["label"]: item["value"] for item in cobra_fields if item["label"].endswith(("angle", "inclination"))}
+    assert readings == {"Elbow angle": "0.0°", "Shoulder angle": "46.5°", "Hip angle": "143.2°",
+                        "Knee angle": "174.3°", "Ankle angle": "102.4°", "Trunk inclination": "34.6°"}
     notes = sections["Clinical review"]["groups"][0]["fields"]
     assert [item["value"] for item in notes] == ["Visibility was interrupted."]
     assert client.get(report_path + "/pdf", params={"kind": "full", "revision": 1}).status_code == 409
@@ -286,6 +290,7 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     for expected in ("Synthetic Patient", str(patient_id), "8.25° (unverified)", "Visibility was interrupted.",
                      "Final approval date and time", "Maximum detected landmarks", "31", "Unavailable"):
         assert expected in content
+    assert all(value in content for value in readings.values())
     assert client.get(report_path, params={"kind": "standing"}).status_code == 404
 
     standing_id = uuid4()

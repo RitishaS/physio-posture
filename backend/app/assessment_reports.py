@@ -109,6 +109,15 @@ def execution_results(assessment: AssessmentExecutionDetails) -> ReportSection:
                 angle = result.preview_angles.get(name)
                 fields.append(field(f"{ANGLE_LABELS[name]} (image-plane preview)",
                                     f"{angle:g}° (unverified)" if angle is not None else UNAVAILABLE))
+        elif result.assessment_id == "cobra":
+            cobra = result.cobra_measurements
+            medians = cobra.medians.model_dump() if cobra else {}
+            if cobra:
+                fields.append(field("Cobra measurements", f"{cobra.side} side · Rolling median · Unverified"))
+            for key, label in (("elbow", "Elbow angle"), ("shoulder", "Shoulder angle"), ("hip", "Hip angle"),
+                               ("knee", "Knee angle"), ("ankle", "Ankle angle"), ("trunk", "Trunk inclination")):
+                value = medians.get(key)
+                fields.append(field(label, f"{decimal(value)}°" if value is not None else "Not Recorded"))
         else:
             fields.append(field("Supported measurements", UNAVAILABLE))
         if angles:

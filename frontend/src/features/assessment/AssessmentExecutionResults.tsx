@@ -6,7 +6,7 @@ import { assessmentNames, staticPosture } from '../self-assessment/selfAssessmen
 import { measurements, standing } from './assessmentConfig'
 import { availableNumber } from './assessmentComparison'
 import type { AssessmentExecution } from './executionState'
-import { cervicalAvailability, isCervical, executionView, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, executionView, savedCobraReadings, unavailableReasons } from './executionState'
 
 export default function AssessmentExecutionResults({ execution, onSaved, reload }: {
   execution: AssessmentExecution
@@ -100,6 +100,11 @@ export default function AssessmentExecutionResults({ execution, onSaved, reload 
 }
 
 function savedAngles(result: AssessmentExecution['results'][number]) {
+  if (result.assessment_id === 'cobra') {
+    return <ul className="execution-measurements">{savedCobraReadings(result.cobra_measurements).map(row =>
+      <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>
+    )}</ul>
+  }
   const view = executionView(result.assessment_id)
   if (!view) return 'Unavailable'
   return <ul className="execution-measurements">{standing.options[view].map(key => {

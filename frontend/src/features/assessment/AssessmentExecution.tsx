@@ -17,7 +17,7 @@ import CameraPreview from './CameraPreview'
 import ReferenceMedia from './ReferenceMedia'
 import type { CameraState } from './cameraCapture'
 import type { PosePreviewStatus } from './livePosePreview'
-import { cervicalAvailability, isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, savedCobraReadings, unavailableReasons } from './executionState'
 import type {
   AssessmentExecution as AssessmentExecutionRecord, AssessmentStepResult, ExecutionStatus, PreviewAngles, PreviousPoseResult,
 } from './executionState'
@@ -783,7 +783,8 @@ export default function AssessmentExecution({
           <h3>Previous result</h3>
           <p>{new Date(previousResult.recorded_at).toLocaleDateString()} · {previousResult.result.elapsed_seconds} sec</p>
           <p>Detection unverified · {unavailableReasons[previousResult.result.unavailable_reason]}</p>
-          <PreviewMeasurements assessmentId={currentStep.assessment_id} angles={previousResult.result.preview_angles} />
+          <PreviewMeasurements assessmentId={currentStep.assessment_id} angles={previousResult.result.preview_angles}
+            cobraMeasurements={previousResult.result.cobra_measurements} />
           <StandingSavedMeasurements result={previousResult.result} />
         </section>}
       </aside>
@@ -805,7 +806,8 @@ export default function AssessmentExecution({
                 {` ${result.missing_samples} missing; ${result.landmark_count} `}maximum landmarks</dd></div>
               <div><dt>Elapsed</dt><dd>{result.elapsed_seconds} sec of {step.duration_seconds} sec</dd></div>
               <div><dt>Preview measurements</dt><dd>
-                <PreviewMeasurements assessmentId={step.assessment_id} angles={result.preview_angles} />
+                <PreviewMeasurements assessmentId={step.assessment_id} angles={result.preview_angles}
+                  cobraMeasurements={result.cobra_measurements} />
               </dd></div>
               <div><dt>Clinical posture classification</dt><dd>Unavailable</dd></div>
             </dl>
@@ -844,12 +846,17 @@ function assessmentName(step: AssessmentStep) {
   return assessments.get(step.assessment_id)?.name ?? step.assessment_id
 }
 
-function PreviewMeasurements({ assessmentId, angles = {} }: {
+function PreviewMeasurements({ assessmentId, angles = {}, cobraMeasurements }: {
   assessmentId: string; angles?: PreviewAngles
+  cobraMeasurements?: AssessmentStepResult["cobra_measurements"]
 }) {
   const view = executionView(assessmentId)
   if (isCervical(assessmentId)) return <span>Cervical ROM: {cervicalAvailability}</span>
-  if (assessmentId === 'cobra') return <span>Cobra angles are available during live camera preview.</span>
+  if (assessmentId === 'cobra') {
+    return <ul className="execution-measurements">{savedCobraReadings(cobraMeasurements).map(row =>
+      <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>
+    )}</ul>
+  }
   if (!view) return <span>Unavailable for this pose</span>
   return <ul className="execution-measurements"
     aria-label="Unverified image-plane angles from the final hold frame">
