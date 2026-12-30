@@ -1,4 +1,5 @@
 import catalog from '../../../../backend/app/schemas/static_posture_catalog.json'
+import cobraVideo from '../../../../shared/pose/references/cobra.mp4'
 
 interface Option { id: string; name: string }
 export interface ApprovedReference {
@@ -20,7 +21,9 @@ export const staticPosture: {
 } = catalog
 
 export const assessments = new Map(staticPosture.groups.flatMap(group => group.assessments)
-  .map(assessment => [assessment.id, assessment] as const))
+  .map(assessment => [assessment.id, assessment.id === 'cobra'
+    ? { ...assessment, approvedReference: { ...assessment.approvedReference, video: cobraVideo } }
+    : assessment] as const))
 export const assessmentNames = new Map([...assessments].map(([id, { name }]) => [id, name]))
 
 export interface AssessmentStep {

@@ -1,11 +1,20 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { ApprovedReference } from '../self-assessment/selfAssessment'
+import { assessments, type ApprovedReference } from '../self-assessment/selfAssessment'
 import ReferenceMedia from './ReferenceMedia'
 
-function render(reference?: ApprovedReference) {
-  return renderToStaticMarkup(<ReferenceMedia poseName="Cobra Pose" reference={reference} />)
+function render(reference?: ApprovedReference, poseName = 'Cobra Pose') {
+  return renderToStaticMarkup(<ReferenceMedia poseName={poseName} reference={reference} />)
 }
+
+it('shows the local Cobra video with controls and keeps the Bridge placeholder', () => {
+  const cobra = assessments.get('cobra')!
+  const bridge = assessments.get('bridge')!
+  const html = render(cobra.approvedReference, cobra.name)
+  expect(html).toContain('aria-label="Cobra Pose reference video"')
+  expect(html).toMatch(/<video src="\/[^"]*cobra\.mp4" controls=""/)
+  expect(render(bridge.approvedReference, bridge.name)).toContain('Reference media unavailable')
+})
 
 it('renders a placeholder when no reference media has been provided', () => {
   const html = render({ instructions: 'Configured instructions' })

@@ -354,7 +354,8 @@ async function serveClinicalFixture({ authenticated = true, standingOnly = false
     const file = output.output.find(item => item.fileName === (path.startsWith('assets/') ? path : 'index.html'))
     if (!file) return response.writeHead(404).end()
     response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' :
-      path.endsWith('.css') ? 'text/css' : path.endsWith('.woff2') ? 'font/woff2' : 'text/html')
+      path.endsWith('.css') ? 'text/css' : path.endsWith('.woff2') ? 'font/woff2' :
+        path.endsWith('.mp4') ? 'video/mp4' : 'text/html')
     response.end(file.type === 'chunk' ? file.code : file.source)
   })
   server.listen(0, '127.0.0.1')
@@ -1140,7 +1141,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await clickText('Start New Assessment')
     await visible('#current-assessment-heading')
     await text('Pose Execution Session')
-    await text('No approved image or video has been added.')
+    await visible('.execution-media video[controls]')
     expect(await evaluate('document.querySelector(".execution-reference [aria-label=\\"Next pose\\"]").innerText'))
       .toContain('Posture Left View · 1 sec')
     expect(await evaluate('document.querySelector(".execution-pose-heading").innerText')).toContain('2 sec hold')
@@ -1211,6 +1212,18 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await waitFor(cobraRows + '.every(row => row.innerText.includes(" · Available"))')
     await waitFor('window.angleLabels.length === 6')
     expect(await evaluate('window.angleLabels')).toEqual(expect.arrayContaining(['L Elbow 90.0°', 'L Trunk 36.9°']))
+    const playback = await send('Runtime.evaluate', {
+      expression: 'document.querySelector(".execution-media video").play()',
+      userGesture: true, awaitPromise: true,
+    })
+    expect(playback.exceptionDetails).toBeUndefined()
+    await waitFor('document.querySelector(".execution-media video").currentTime > 0.1')
+    expect(await evaluate(`(() => {
+      const reference = document.querySelector('.execution-media video')
+      const camera = document.querySelector('.camera-surface video')
+      return !reference.paused && !reference.muted && camera.muted && camera.srcObject.active &&
+        window.angleLabels.length === 6 && window.landmarkMarkers.length === 7
+    })()`)).toBe(true)
     await clickText('Clear All')
     await waitFor('window.angleLabels.length === 0')
     await clickText('Select All')
@@ -1229,6 +1242,7 @@ it.skipIf(!browser || !hasFullModel)('manages clinical patient records and compl
     await text('Person detected')
     await clickText('Start 3-second countdown')
     await visible('.execution-countdown')
+    expect(await evaluate('document.querySelector(".execution-media video").paused')).toBe(false)
     await evaluate('window.standingFixture = []')
     await waitFor('!document.querySelector(".execution-countdown")')
     await text('Patient visibility is poor')
