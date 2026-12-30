@@ -120,6 +120,13 @@ export default function AssessmentExecution({
   useLayoutEffect(() => {
     dispatchAngles({ type: 'clear' })
   }, [camera, measurementView, index, currentResult?.attempts, capture?.id, execution?.id, finished])
+  // Pause and tracking loss end a live window. Only a change of hold identity
+  // or leaving the assessment discards the qualified result.
+  useLayoutEffect(() => {
+    if (!cobra || finished) return
+    return cobraLive.resetHold
+  }, [cobraLive, cobra, finished, execution?.id, capture?.id, index, currentStep?.sequence,
+    currentResult?.attempts, cobraSide])
   useLayoutEffect(() => {
     if (!activeCobraSide) return
     cobraLive.select(activeCobraSide)
@@ -260,9 +267,11 @@ export default function AssessmentExecution({
     const hasMissingDetection = interrupted.current || missingSamples.current > 0 || detectedSamples.current === 0
     const next = [...resultsRef.current]
     const snapshot = experiment && measurementView && !frozenStep.current ? live.freeze() : undefined
+    const cobraSnapshot = cobra && !frozenStep.current ? cobraLive.freeze() : undefined
     frozenStep.current ??= {
       ...next[index],
       ...(snapshot ? { standing_measurements: snapshot } : {}),
+      ...(cobraSnapshot && detectedSamples.current ? { cobra_measurements: cobraSnapshot } : {}),
       status: 'completed',
       elapsed_seconds: Math.min(currentStep.duration_seconds, Math.floor(elapsedSeconds)),
       detected_samples: detectedSamples.current,
@@ -293,7 +302,7 @@ export default function AssessmentExecution({
       writing.current = false
       setBusy(false)
     }
-  }, [currentStep, index, save, experiment, measurementView, live])
+  }, [currentStep, index, save, experiment, measurementView, live, cobra, cobraLive])
 
   const finishStepRef = useRef(finishStep)
   finishStepRef.current = finishStep
@@ -331,6 +340,7 @@ export default function AssessmentExecution({
   function freezeHold() {
     const active = activeSince.current
     if (active && currentStep) {
+      if (cobra) cobraLive.freeze()
       elapsedRef.current = elapsedAt(active.before, active.startedAt, performance.now(), currentStep.duration_seconds)
       activeSince.current = null
       setElapsed(elapsedRef.current)
@@ -342,11 +352,16 @@ export default function AssessmentExecution({
     if (phase !== 'performing' || paused || !currentStep) return
     if (!ready) {
       // A post-deadline loss may reach React before the delayed completion timer.
+      if (cobra && elapsedRef.current >= currentStep.duration_seconds) {
+        void finishStepRef.current(currentStep.duration_seconds)
+        return
+      }
       if (experiment && measurementView && !frozenStep.current && live.freeze()) {
         void finishStepRef.current(currentStep.duration_seconds)
         return
       }
       live.cancelHold()
+      if (cobra) cobraLive.freeze()
       interrupted.current = true
       lastAngles.current = {}
       setPaused(true)
@@ -356,6 +371,7 @@ export default function AssessmentExecution({
     const deadline = startedAt + (currentStep.duration_seconds - elapsedRef.current) * 1000
     const active = { startedAt, before: elapsedRef.current, deadline }
     activeSince.current = active
+    if (cobra) cobraLive.startHold(deadline)
     if (experiment && measurementView && executionRef.current) {
       live.startHold(active.startedAt, deadline, executionRef.current.id, currentStep.sequence, resultsRef.current[index].attempts, accountFrame)
     }
@@ -378,7 +394,8 @@ export default function AssessmentExecution({
         activeSince.current = null
       }
     }
-  }, [currentStep, paused, phase, ready, experiment, live, measurementView, index, accountFrame])
+  }, [currentStep, paused, phase, ready, experiment, live, measurementView, index, accountFrame,
+    cobra, cobraLive, cobraSide])
 
   useEffect(() => {
     if (phase !== 'step-summary' || busy) return
@@ -550,6 +567,7 @@ export default function AssessmentExecution({
       preview_angles: {},
       unavailable_reason: 'not-assessed',
       standing_measurements: undefined,
+      cobra_measurements: undefined,
       attempts: next[position].attempts + 1,
     }
     setBusy(true)

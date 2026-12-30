@@ -14,7 +14,7 @@ from app.clinical_auth import ActiveClinician, current_clinician
 from app.api.assessment_executions import check_results
 from app.main import create_app
 from app.models.assessment import StandingAssessment, StandingProtocol, StandingRevisionRecord
-from app.models.clinical import Clinician, ClinicianSession, Patient, PatientSelfAssessment
+from app.models.clinical import AssessmentExecution, Clinician, ClinicianSession, Patient, PatientSelfAssessment
 from app.schemas.assessment_executions import AssessmentExecutionUpdate, AssessmentStepResult
 from app.schemas.self_assessments import CATALOG
 
@@ -41,6 +41,25 @@ def result(step, **changes):
         "preview_angles": {},
         **changes,
     }
+
+
+def test_cobra_snapshot_is_scoped_to_a_completed_hold_and_keeps_unavailable_channels():
+    snapshot = {"side": "right", "medians": {
+        "elbow": 0, "shoulder": 60, "hip": 140, "knee": 180, "ankle": None, "trunk": 30,
+    }}
+    completed = result(PLAN[0], status="completed", elapsed_seconds=12, detected_samples=8,
+                       unavailable_reason="protocol-unapproved", cobra_measurements=snapshot)
+    assert AssessmentStepResult.model_validate(completed).model_dump()["cobra_measurements"] == snapshot
+    assert "cobra_measurements" not in AssessmentStepResult.model_validate(result(PLAN[0])).model_dump()
+    for invalid in (
+        result(PLAN[0], cobra_measurements=snapshot),
+        dict(completed, assessment_id="bridge"),
+        dict(completed, detected_samples=0),
+        dict(completed, cobra_measurements=dict(snapshot, medians=dict(snapshot["medians"], knee=181))),
+        dict(completed, cobra_measurements=dict(snapshot, medians={"elbow": 0})),
+    ):
+        with pytest.raises(ValidationError):
+            AssessmentStepResult.model_validate(invalid)
 
 
 def test_execution_result_rejects_valid_claims_and_unapproved_measurement_fields():
@@ -195,8 +214,11 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     assert all(not result["result_valid"] and result["quality_status"] == "unverified"
                for result in initial["results"])
 
-    completed_first = result(PLAN[0], status="completed", elapsed_seconds=12,
-                             detected_samples=4, landmark_count=33, unavailable_reason="protocol-unapproved")
+    cobra = {"side": "left", "medians": {
+        "elbow": 0, "shoulder": 46.5, "hip": 143.2, "knee": 174.3, "ankle": 102.4, "trunk": 34.6,
+    }}
+    completed_first = result(PLAN[0], status="completed", elapsed_seconds=12, cobra_measurements=cobra,
+                             detected_samples=8, landmark_count=33, unavailable_reason="protocol-unapproved")
     partial = client.put(f"{ROOT}/{execution_id}", json={
         "revision": 0,
         "status": "in_progress",
@@ -204,6 +226,9 @@ def test_execution_persists_configured_order_results_and_final_review(execution_
     })
     assert partial.status_code == 200, partial.text
     assert partial.json()["revision"] == 1
+    assert partial.json()["results"][0]["cobra_measurements"] == cobra
+    with Session(postgres) as database:
+        assert database.get(AssessmentExecution, execution_id).results[0]["cobra_measurements"] == cobra
 
     completed_second = result(PLAN[1], status="completed", elapsed_seconds=8,
                               detected_samples=2, missing_samples=1, landmark_count=31,

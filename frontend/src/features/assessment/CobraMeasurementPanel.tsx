@@ -52,22 +52,30 @@ export default function CobraMeasurementPanel({ live, side, selected, onSelect, 
   onSelect: (keys: readonly string[]) => void
   disabled: boolean
 }) {
-  const { channels: readings, frameIssue } = useSyncExternalStore(live.subscribe, live.snapshot)
+  const { channels: readings, frameIssue, retained } = useSyncExternalStore(live.subscribe, live.snapshot)
   const channels = side ? cobraChannels(side) : undefined
   const rows = cobraMeasurements.map(({ id, label }, i) => ({ key: channels ? channelKey(channels[i].key) : id, label }))
+  const previous = retained && retained.side === side && !readings.some(row => row.median !== null)
+    ? retained.medians : undefined
+  const showingPrevious = !!previous && !readings.length
   const details = rows.map((_, i) => {
     if (!side) return 'Select the camera-facing side.'
-    if (frameIssue) return unavailableDescriptions[frameIssue]
     const reading = readings[i]
+    const last = previous?.[cobraMeasurements[i].id]
+    if (last != null) {
+      return showingPrevious ? 'Last valid reading' : `Last valid reading · ${last.toFixed(1)}°`
+    }
+    if (frameIssue) return unavailableDescriptions[frameIssue]
     if (!reading) return unavailableDescriptions['waiting-for-frame']
     if (reading.issue) return unavailableDescriptions[reading.issue]
     if (reading.median === null) {
       return `Rolling median needs ${liveSettings.minValidSamples} valid frames (${reading.validSamples} so far).`
     }
   })
-  return <LiveMeasurementControls values={readings.map(row => row.median)} rows={rows} selected={selected}
+  const values = showingPrevious ? cobraMeasurements.map(({ id }) => previous[id]) : readings.map(row => row.median)
+  return <LiveMeasurementControls values={values} rows={rows} selected={selected}
     disabled={disabled || !side} currentFrames={readings.map(row => row.current)} details={details}
     onSelectAll={() => onSelect(rows.map(({ key }) => key))} onClear={() => onSelect([])}
     onToggle={key => onSelect(selected.includes(key) ? selected.filter(value => value !== key) : [...selected, key])}
-    sourceId="cobra-source" validationLabel="Unvalidated 2D geometric measurements" showAvailable />
+    sourceId="cobra-source" validationLabel="Unvalidated 2D geometric measurements" showAvailable={!showingPrevious} />
 }

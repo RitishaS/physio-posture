@@ -1,4 +1,4 @@
-import { cobraChannels, measureCobra, type CobraSide } from '../../../../shared/pose/cobraMeasurements'
+import { cobraChannels, cobraMeasurements, measureCobra, type CobraSide } from '../../../../shared/pose/cobraMeasurements'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
 import { channelKey, type AngleDrawingFrame } from '../../../../shared/pose/standingVisualization'
 import { createMeasurementTemporalAggregator } from '../../../../shared/standing/temporal'
@@ -13,7 +13,15 @@ type CobraReading = {
   issue: CobraReadingIssue | null
   validSamples: number
 }
-type CobraReadout = { channels: readonly CobraReading[]; frameIssue: CobraFrameIssue | null }
+export type CobraSnapshot = {
+  side: CobraSide
+  medians: Record<typeof cobraMeasurements[number]['id'], number | null>
+}
+type CobraReadout = {
+  channels: readonly CobraReading[]
+  frameIssue: CobraFrameIssue | null
+  retained?: CobraSnapshot
+}
 
 function createSession(side: CobraSide, width: number, height: number) {
   const frameSize = { width, height }
@@ -25,6 +33,7 @@ function createSession(side: CobraSide, width: number, height: number) {
 export function createCobraLive(now = () => performance.now()) {
   let side: CobraSide | undefined
   let session: ReturnType<typeof createSession> | undefined
+  let hold: { deadline: number; active: boolean; retained?: CobraSnapshot } | undefined
   let frameId = 0
   let lossTime = -1
   let readout: CobraReadout = { channels: [], frameIssue: 'waiting-for-frame' }
@@ -33,14 +42,22 @@ export function createCobraLive(now = () => performance.now()) {
 
   function publish(channels: readonly CobraReading[], frameIssue: CobraFrameIssue | null = null) {
     const previous = readout.channels
-    if (frameIssue === readout.frameIssue && channels.length === previous.length && channels.every((row, i) =>
+    const retained = hold?.retained
+    if (retained === readout.retained && frameIssue === readout.frameIssue &&
+      channels.length === previous.length && channels.every((row, i) =>
       row.median === previous[i].median && row.current === previous[i].current &&
       row.issue === previous[i].issue && row.validSamples === previous[i].validSamples)) return
-    readout = { channels, frameIssue }
+    readout = { channels, frameIssue, ...(retained ? { retained } : {}) }
     listeners.forEach(listener => listener())
   }
 
   function invalidate(issue: CobraFrameIssue = 'waiting-for-frame') {
+    // Tracking can disappear before React processes the pause. Capture the whole
+    // eligible window here, including frames since the last panel refresh.
+    if (hold?.active && session) {
+      const latest = snapshotAt(Math.min(now(), hold.deadline))
+      if (latest) hold.retained = latest
+    }
     session = undefined
     lossTime = -1
     clears.forEach(clear => clear())
@@ -49,26 +66,31 @@ export function createCobraLive(now = () => performance.now()) {
 
   function begin(width: number, height: number) {
     const nearSide = side
-    if (!nearSide) return
+    if (!nearSide || (hold && !hold.active)) return
+    const timestampMs = now()
+    if (hold && timestampMs > hold.deadline) return
     if (![width, height].every(n => Number.isSafeInteger(n) && n > 0)) {
       invalidate('invalid-image-dimensions')
       return
     }
-    const timestampMs = now()
     if (session && (session.info.frameSize.width !== width || session.info.frameSize.height !== height ||
         (session.lastTime >= 0 && timestampMs > session.lastTime + liveSettings.windowMs))) invalidate()
     const current = session ??= createSession(nearSide, width, height)
     const id = ++frameId
     const deadline = timestampMs + liveSettings.windowMs
-    const isCurrent = () => session === current && id === frameId && now() <= deadline
+    const isCurrent = () => session === current && id === frameId && now() <= deadline &&
+      (!hold || now() <= hold.deadline)
     let consumed = false
     return (pose: DetectedPose | undefined, completedAt: number): AngleDrawingFrame | undefined => {
       if (consumed || session !== current || id !== frameId) return
       consumed = true
       if (!Number.isFinite(timestampMs) || timestampMs < 0 || !Number.isFinite(completedAt) ||
           completedAt < timestampMs || timestampMs < current.lastTime || timestampMs <= lossTime) return
-      if (Math.max(now(), completedAt) > deadline || !pose?.landmarks.length) {
+      const deliveredAt = Math.max(now(), completedAt)
+      if (hold && deliveredAt > hold.deadline) return
+      if (deliveredAt > deadline || !pose?.landmarks.length) {
         invalidate(pose?.landmarks.length ? 'stale-frame' : 'no-person')
+        if (hold && !pose?.landmarks.length) hold.active = false
         lossTime = timestampMs
         return
       }
@@ -101,25 +123,61 @@ export function createCobraLive(now = () => performance.now()) {
     }
   }
 
-  function refresh() {
-    if (!session || session.lastTime < 0) return
-    const time = now()
-    if (time > session.lastTime + liveSettings.windowMs) {
-      invalidate('stale-frame')
-      return
-    }
+  function readingsAt(time: number): CobraReading[] {
+    if (!session || session.lastTime < 0 || time > session.lastTime + liveSettings.windowMs) return []
     const { engine, observations, available } = session
-    publish(engine.snapshot(time).map((summary, i) => ({
+    return engine.snapshot(time).map((summary, i) => ({
       median: available[i] ? summary.statistics?.median ?? null : null,
       current: available[i] ? observations[i].value : null,
       issue: available[i] ? null : observations[i].reason ?? 'waiting-for-newer-frame',
       validSamples: summary.validSampleCount,
-    })))
+    }))
+  }
+
+  function refresh() {
+    if (!session || session.lastTime < 0) return
+    const readings = readingsAt(Math.min(now(), hold?.deadline ?? Infinity))
+    if (readings.length) publish(readings)
+    else invalidate('stale-frame')
+  }
+
+  function snapshotAt(time: number): CobraSnapshot | undefined {
+    const readings = readingsAt(time)
+    if (!side || !readings.some(row => row.median !== null)) return
+    const medians = Object.fromEntries(cobraMeasurements.map(({ id }, i) =>
+      [id, readings[i].median])) as CobraSnapshot['medians']
+    return { side, medians }
+  }
+
+  function startHold(deadline: number) {
+    // A new active interval always needs its own five samples.
+    const retained = hold?.retained
+    hold = { deadline, active: true, retained }
+    session = undefined
+    invalidate()
+  }
+
+  function resetHold() {
+    hold = undefined
+    invalidate()
+  }
+
+  function freeze() {
+    if (!hold) return snapshotAt(now())
+    if (hold.active) {
+      invalidate()
+      hold.active = false
+    }
+    return hold.retained
   }
 
   return {
-    begin, invalidate, refresh,
-    select(next?: CobraSide) { invalidate(); side = next },
+    begin, invalidate, refresh, startHold, resetHold, freeze,
+    select(next?: CobraSide) {
+      if (next && ((side && side !== next) || (hold?.retained && next !== hold.retained.side))) hold = undefined
+      invalidate()
+      side = next
+    },
     snapshot: () => readout,
     subscribe(listener: () => void) {
       listeners.add(listener)

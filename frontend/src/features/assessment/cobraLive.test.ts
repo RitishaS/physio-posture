@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { measureCobra, type CobraSide } from '../../../../shared/pose/cobraMeasurements'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
 import { createCobraLive } from './cobraLive'
+import { savedCobraReadings } from './executionState'
 
 const point = (x: number, y: number, visibility = 1) => ({ x, y, z: 0, visibility })
 const square = { width: 480, height: 480 }
@@ -74,6 +75,52 @@ function coordinates({ x, y }: { x: number; y: number }) {
 }
 
 describe('Cobra rolling readings', () => {
+  it('freezes six qualified medians at completion before the live session resets', () => {
+    let time = 0
+    const live = createCobraLive(() => time)
+    live.select('left')
+    const pose = nearSidePose('left')
+    pose.landmarks[15] = point(.2, .35)
+    for (let i = 0; i < 4; i++) {
+      time += 100
+      live.begin(480, 480)!(pose, time)
+    }
+    expect(live.freeze()).toBeUndefined()
+    time += 100
+    live.begin(480, 480)!(pose, time)
+    const saved = live.freeze()
+    live.select()
+    expect(saved?.side).toBe('left')
+    expect(saved?.medians.elbow).toBe(0)
+    expect(saved?.medians.shoulder).toBeCloseTo(45)
+    expect(saved?.medians.hip).toBeCloseTo(135)
+    expect(saved?.medians.knee).toBeCloseTo(90)
+    expect(saved?.medians.ankle).toBeCloseTo(90)
+    expect(saved?.medians.trunk).toBeCloseTo(45)
+    expect(savedCobraReadings(saved).map(row => row.value)).toEqual(['0.0°', '45.0°', '135.0°', '90.0°', '90.0°', '45.0°'])
+    expect(savedCobraReadings(undefined).every(row => row.value === 'Not Recorded')).toBe(true)
+    expect(live.freeze()).toBeUndefined()
+  })
+
+  it('does not persist a withdrawn or expired channel from a previous frame', () => {
+    let time = 0
+    const live = createCobraLive(() => time)
+    live.select('right')
+    const pose = nearSidePose('right')
+    for (let i = 0; i < 5; i++) {
+      time += 100
+      live.begin(480, 480)!(pose, time)
+    }
+    pose.landmarks[16].visibility = 0
+    time += 100
+    live.begin(480, 480)!(pose, time)
+    expect(live.freeze()?.medians.elbow).toBeNull()
+    expect(savedCobraReadings(live.freeze())[0].value).toBe('Not Recorded')
+    expect(live.freeze()?.medians.knee).toBeCloseTo(90)
+    time += 2001
+    expect(live.freeze()).toBeUndefined()
+  })
+
   it('requires five valid distinct samples and expires samples outside the inclusive two-second window', () => {
     let time = 0
     const live = createCobraLive(() => time)
@@ -170,5 +217,104 @@ describe('Cobra rolling readings', () => {
     time += 2001
     expect(slowFrame(pose, time)).toBeUndefined()
     expect(live.snapshot()).toEqual({ channels: [], frameIssue: 'stale-frame' })
+  })
+})
+
+describe('Cobra timed holds', () => {
+  function timedHold() {
+    let now = 0
+    const live = createCobraLive(() => now)
+    const pose = nearSidePose('left')
+    live.select('left')
+    function frame(at: number, detected: DetectedPose | undefined = pose) {
+      now = at
+      return live.begin(square.width, square.height)?.(detected, at)
+    }
+    function qualify() {
+      live.startHold(2000)
+      for (let t = 1500; t <= 1900; t += 100) frame(t)
+    }
+    return { live, frame, qualify, pose, setTime: (at: number) => { now = at } }
+  }
+
+  it('keeps the whole qualified window across a pause with 100 ms remaining', () => {
+    const { live, frame, qualify, setTime } = timedHold()
+    qualify()
+    const before = live.freeze()
+    expect(before?.medians).toEqual({ elbow: 90, shoulder: 45, hip: 135, knee: 90, ankle: 90, trunk: 45 })
+    live.select()
+    expect(live.snapshot().channels).toEqual([])
+    expect(live.snapshot().retained).toEqual(before)
+    expect(frame(5000)).toBeUndefined()
+    live.select('left')
+    live.startHold(5100)
+    frame(5050)
+    expect(live.snapshot().channels.every(row => row.validSamples === 1 && row.median === null)).toBe(true)
+    setTime(5100)
+    const saved = live.freeze()
+    expect(saved).toEqual(before)
+    expect(savedCobraReadings(saved).map(row => row.value)).toEqual(['90.0°', '45.0°', '135.0°', '90.0°', '90.0°', '45.0°'])
+    expect(frame(5101)).toBeUndefined()
+    expect(live.freeze()).toEqual(saved)
+  })
+
+  it.each([1999, 2000, 2001])('preserves the qualified window on tracking loss at %i ms', at => {
+    const { live, frame, qualify, setTime } = timedHold()
+    qualify()
+    const drawing = frame(1950)
+    setTime(at)
+    live.begin(square.width, square.height)?.(undefined, at)
+    if (at <= 2000) {
+      expect(live.snapshot().frameIssue).toBe('no-person')
+      expect(live.snapshot().retained?.medians.elbow).toBe(90)
+    }
+    expect(drawing?.isCurrent()).toBe(false)
+    expect(live.freeze()?.medians.elbow).toBe(90)
+    expect(live.snapshot().channels).toEqual([])
+    expect(frame(2100)).toBeUndefined()
+  })
+
+  it('replaces a retained snapshot as a unit, leaving a newly unavailable channel null', () => {
+    const { live, frame, qualify, pose } = timedHold()
+    qualify()
+    live.invalidate()
+    expect(live.snapshot().retained?.medians.elbow).toBe(90)
+    live.startHold(4000)
+    pose.landmarks[15].visibility = 0
+    pose.landmarks[31] = point(.7, .9)
+    for (let t = 3000; t <= 3400; t += 100) frame(t)
+    expect(live.freeze()?.medians).toEqual({ elbow: null, shoulder: 45, hip: 135, knee: 90, ankle: 180, trunk: 45 })
+  })
+
+  it('excludes preview frames, late callbacks and samples delivered after completion', () => {
+    const { live, frame, pose, setTime } = timedHold()
+    for (let t = 0; t <= 400; t += 100) frame(t)
+    live.startHold(1000)
+    for (let t = 500; t <= 800; t += 100) frame(t)
+    setTime(999)
+    const pending = live.begin(square.width, square.height)!
+    setTime(1001)
+    expect(pending(pose, 1001)).toBeUndefined()
+    expect(live.freeze()).toBeUndefined()
+    expect(frame(1100)).toBeUndefined()
+  })
+
+  it('rejects an outstanding callback after completion and discards results on side or hold changes', () => {
+    const { live, qualify, pose, setTime } = timedHold()
+    qualify()
+    setTime(2000)
+    const pending = live.begin(square.width, square.height)!
+    const saved = live.freeze()
+    expect(pending(pose, 2000)).toBeUndefined()
+    expect(live.freeze()).toEqual(saved)
+    live.select('right')
+    live.startHold(3000)
+    expect(live.freeze()).toBeUndefined()
+    live.select('left')
+    qualify()
+    expect(live.freeze()).toBeDefined()
+    live.resetHold()
+    live.startHold(4000)
+    expect(live.freeze()).toBeUndefined()
   })
 })

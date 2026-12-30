@@ -2,6 +2,8 @@ import type { AssessmentStep } from '../self-assessment/selfAssessment'
 import { standing, type Measurement, type View } from './assessmentConfig'
 import { getPostureLandmarks, measurePostureDeviations } from '../../../../shared/pose/postureDeviation'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
+import { cobraMeasurements } from '../../../../shared/pose/cobraMeasurements'
+import { decimal } from './standingMeasurementPresentation'
 
 export type ExecutionStatus = 'in_progress' | 'completed' | 'stopped'
 export type StepStatus = 'pending' | 'completed' | 'skipped'
@@ -19,6 +21,7 @@ export interface AssessmentStepResult extends AssessmentStep {
   attempts: number
   observation: string
   standing_measurements?: import('./standingPersistence').StandingSnapshot
+  cobra_measurements?: import('./cobraLive').CobraSnapshot
   preview_angles: PreviewAngles
 }
 
@@ -35,6 +38,17 @@ export interface AssessmentExecution {
   updated_at: string
   finalized: boolean
   reviewed_by: string | null
+}
+
+export function savedCobraReadings(saved: AssessmentStepResult['cobra_measurements']) {
+  return cobraMeasurements.map(({ id, label }) => {
+    const median = saved?.medians[id]
+    return {
+      label,
+      value: median == null ? 'Not Recorded' : decimal(median) + '°',
+      details: saved ? `${saved.side} side · Rolling median · Unverified` : undefined,
+    }
+  })
 }
 
 export interface PreviousPoseResult {

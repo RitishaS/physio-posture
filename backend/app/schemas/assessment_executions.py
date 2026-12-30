@@ -11,6 +11,21 @@ from app.schemas.self_assessments import AssessmentStep, Category, PostgresInteg
 
 PreviewAngle = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=90)]
 AngleName = Literal["shoulder", "hip", "trunk"]
+CobraAngle = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=180)]
+
+
+class CobraMedians(Payload):
+    elbow: CobraAngle | None
+    shoulder: CobraAngle | None
+    hip: CobraAngle | None
+    knee: CobraAngle | None
+    ankle: CobraAngle | None
+    trunk: CobraAngle | None
+
+
+class CobraMeasurements(Payload):
+    side: Literal["left", "right"]
+    medians: CobraMedians
 
 
 def supported_preview_angles(assessment_id: str) -> tuple[AngleName, ...]:
@@ -44,16 +59,23 @@ class AssessmentStepResult(AssessmentStep):
     preview_angles: dict[AngleName, PreviewAngle] = Field(default_factory=dict)
 
     standing_measurements: StandingMeasurements | None = None
+    cobra_measurements: CobraMeasurements | None = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_shape(self, handler):
         data = handler(self)
         if self.standing_measurements is None:
             data.pop("standing_measurements", None)
+        if self.cobra_measurements is None:
+            data.pop("cobra_measurements", None)
         return data
 
     @model_validator(mode="after")
     def check_result_status(self):
+        if self.cobra_measurements and (
+            self.assessment_id != "cobra" or self.status != "completed" or not self.detected_samples
+        ):
+            raise ValueError("Cobra measurements require a completed Cobra hold with detection samples.")
         snapshot = self.standing_measurements
         if snapshot and (
             self.status != "completed" or snapshot.view != VIEWS.get(self.assessment_id)
