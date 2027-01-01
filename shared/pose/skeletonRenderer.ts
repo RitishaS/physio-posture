@@ -13,6 +13,12 @@ type Landmarks = readonly (Readonly<NormalizedLandmark> | undefined)[]
 type ImagePoint = Pick<NormalizedLandmark, 'x' | 'y'>
 type JointMeasurements = Readonly<ReturnType<typeof measureJointAngles>>
 type LabelBox = { x: number; y: number; width: number; height: number }
+type MarkerCircle = ImagePoint & { radius: number }
+type AngleLabels = {
+  origin: LabelBox
+  labels: { point: ImagePoint; text: string }[]
+  markers?: MarkerCircle[]
+}
 type DeviationAnnotation = PostureDeviation & { label: string }
 const poseConnections = PoseLandmarker.POSE_CONNECTIONS.map(({ start, end }) => [start, end] as const)
 const deviationLabels = {
@@ -187,7 +193,7 @@ function drawAngleLabels(
   deviations: DeviationAnnotation[],
   width: number,
   height: number,
-  standing?: { origin: ImagePoint; labels: { point: ImagePoint; text: string }[] },
+  standing?: AngleLabels,
 ) {
   const padding = 4
   const gap = 6
@@ -207,17 +213,45 @@ function drawAngleLabels(
       const left = point.x - labelWidth - gap
       const right = point.x + gap
       const sides = point.x < width / 2 ? [left, right] : [right, left]
+      function candidateAt(x: number, offset: number): LabelBox {
+        return {
+          x: Math.max(0, Math.min(x, width - labelWidth)),
+          y: Math.max(0, Math.min(point.y + offset, height - labelHeight)),
+          width: labelWidth,
+          height: labelHeight,
+        }
+      }
+      function fits(candidate: LabelBox) {
+        return placed.every((other) => (
+          candidate.x + candidate.width <= other.x || other.x + other.width <= candidate.x ||
+          candidate.y + candidate.height <= other.y || other.y + other.height <= candidate.y
+        )) && !standing?.markers?.some(marker => {
+          // Both marker and box are in CSS pixels, independent of the backing-store DPR.
+          const x = marker.x - standing.origin.x
+          const y = marker.y - standing.origin.y
+          const dx = Math.max(candidate.x - x, 0, x - candidate.x - candidate.width)
+          const dy = Math.max(candidate.y - y, 0, y - candidate.y - candidate.height)
+          return dx * dx + dy * dy < (marker.radius + 1) ** 2
+        })
+      }
+      function placeStandingLabel() {
+        // Prefer the outside of the body near the vertex. Only try the next
+        // row when neither side has room, then omit if still crowded.
+        for (const offsets of [[-26, -10, -20, -38], [6, 0, 16, -46, 26]]) {
+          for (const side of sides) {
+            for (let shift = 0; shift <= 32; shift += 4) {
+              for (const offset of offsets) {
+                const candidate = candidateAt(side + (side === left ? -shift : shift), offset)
+                if (fits(candidate)) return candidate
+              }
+            }
+          }
+        }
+      }
       const offsets = [-labelHeight - gap, gap, labelHeight + gap, -2 * labelHeight - gap]
-      const candidates = offsets.flatMap((offset) => sides.map((x) => ({
-        x: Math.max(0, Math.min(x, width - labelWidth)),
-        y: Math.max(0, Math.min(point.y + offset, height - labelHeight)),
-        width: labelWidth,
-        height: labelHeight,
-      })))
-      const box = candidates.find((candidate) => placed.every((other) => (
-        candidate.x + candidate.width <= other.x || other.x + other.width <= candidate.x ||
-        candidate.y + candidate.height <= other.y || other.y + other.height <= candidate.y
-      ))) ?? (allowOverlap ? candidates[0] : undefined)
+      const box = standing?.markers ? placeStandingLabel()
+        : offsets.flatMap(offset => sides.map(x => candidateAt(x, offset))).find(fits)
+          ?? (allowOverlap ? candidateAt(sides[0], offsets[0]) : undefined)
       if (!box) return
 
       context.fillStyle = 'rgba(18, 12, 12, 0.92)'
@@ -254,10 +288,21 @@ function drawAngleLabels(
 type Policy = ReturnType<typeof getVisualizationPolicy>
 type Line = [ImagePoint, ImagePoint]
 
+function strokeStanding(context: CanvasRenderingContext2D, color: string, width: number) {
+  context.strokeStyle = '#111827'
+  context.lineWidth = width + 2
+  context.stroke()
+  context.strokeStyle = color
+  context.lineWidth = width
+  context.stroke()
+}
+
 function drawStanding(context: CanvasRenderingContext2D, drawings: StandingDrawing[],
-  project: (point: ImagePoint) => ImagePoint, rect: LabelBox, mirrored: boolean) {
+  project: (point: ImagePoint) => ImagePoint, rect: LabelBox, mirrored: boolean, standing = false): AngleLabels | undefined {
   if (!drawings.length) return
   const labels = []
+  const measured: (() => void)[] = []
+  const arcs: (() => void)[] = []
   const maxRadius = Math.min(rect.width, rect.height) * .08
   for (const drawing of drawings) {
     const { reference, degrees } = drawing
@@ -283,33 +328,72 @@ function drawStanding(context: CanvasRenderingContext2D, drawings: StandingDrawi
     }
     const start = Math.atan2(ry, rx)
     const radius = Math.min(maxRadius, .38 * length, .38 * extent)
-    context.strokeStyle = '#ced5df'
-    context.lineWidth = 1.5
-    context.setLineDash([5, 4])
+    // Extend only constructed axes. The included-angle ray ends at the knee.
+    const guide = standing && reference !== 'included' ? extent + 24 : extent
+    if (standing) context.lineCap = 'butt'
+    context.setLineDash(standing ? [9, 6] : [5, 4])
     context.beginPath()
     context.moveTo(x, y)
-    context.lineTo(x + Math.cos(start) * extent, y + Math.sin(start) * extent)
-    context.stroke()
+    context.lineTo(x + Math.cos(start) * guide, y + Math.sin(start) * guide)
+    // Wider dashes remain visible along both edges even if the extension is clipped.
+    if (standing) strokeStanding(context, '#22C55E', 8)
+    else {
+      context.strokeStyle = '#ced5df'
+      context.lineWidth = 1.5
+      context.stroke()
+    }
     context.setLineDash([])
-    context.strokeStyle = standingColor
-    context.lineWidth = 2
-    context.beginPath()
-    if (proximal && reference === 'continuation') {
-      context.moveTo(proximal.x, proximal.y)
-      context.lineTo(x, y)
-    } else context.moveTo(x, y)
-    context.lineTo(end.x, end.y)
+    const segment = () => {
+      context.beginPath()
+      if (proximal && reference === 'continuation') {
+        context.moveTo(proximal.x, proximal.y)
+        context.lineTo(x, y)
+      } else context.moveTo(x, y)
+      context.lineTo(end.x, end.y)
+    }
+    let measuredPath = segment
+    if (!standing) segment()
     if (degrees !== 0 && radius >= 3) {
       // The projected rays select the drawing direction only. The observation
       // owns the magnitude and the displayed sign, even on a mirrored canvas.
       const cross = rx * dy - ry * dx
       const reverse = Math.abs(degrees) === 180 ? mirrored : cross < 0
       const sweep = Math.abs(degrees) * Math.PI / 180
-      context.moveTo(x + radius * Math.cos(start), y + radius * Math.sin(start))
-      context.arc(x, y, radius, start, start + (reverse ? -sweep : sweep), reverse)
+      const arc = () => {
+        context.moveTo(x + radius * Math.cos(start), y + radius * Math.sin(start))
+        context.arc(x, y, radius, start, start + (reverse ? -sweep : sweep), reverse)
+      }
+      if (standing) {
+        // On short rays a separate arc outline can cover the entire visible
+        // segment between the landmark borders. Stroke them as one path.
+        if (radius < 8) measuredPath = () => {
+          segment()
+          arc()
+        }
+        else arcs.push(arc)
+      } else arc()
     }
-    context.stroke()
+    if (standing) measured.push(measuredPath)
+    else {
+      context.strokeStyle = standingColor
+      context.lineWidth = 2
+      context.stroke()
+    }
     labels.push({ point: vertex, text: drawing.label + ' ' + degrees.toFixed(1) + '°' })
+  }
+  // Draw all guides before any measurements so a shared shin cannot hide a ray.
+  if (standing) {
+    context.lineCap = 'round'
+    for (const segment of measured) {
+      segment()
+      strokeStanding(context, '#EF4444', 3)
+    }
+    for (const arc of arcs) {
+      context.beginPath()
+      arc()
+      strokeStanding(context, standingColor, 2)
+    }
+    return { origin: rect, labels, markers: [] }
   }
   drawAngleLabels(context, [], undefined, [], [], rect.width, rect.height, { origin: rect, labels })
 }
@@ -329,6 +413,7 @@ function drawStaticPosture(
   video: HTMLVideoElement,
   annotationViewport?: { width: number; height: number },
   cleanStanding = false,
+  drawSelected?: (ctx: CanvasRenderingContext2D) => AngleLabels | undefined,
 ) {
   const purple = '#A855F7'
   const guides: Line[] = []
@@ -414,7 +499,8 @@ function drawStaticPosture(
     drawAngleLabels(context, [], undefined, [], annotations, annotationViewport.width, annotationViewport.height)
   }
 
-  if (!skeletonVisible && !allLandmarksVisible) return
+  const selected = drawSelected?.(context)
+  if (!skeletonVisible && !allLandmarksVisible) return selected
   const markers = allLandmarksVisible ? valid : skeleton.markers.map(index => valid[index])
   const radius = allLandmarksVisible ? 3 : 4.5
   context.fillStyle = purple
@@ -424,11 +510,13 @@ function drawStaticPosture(
   for (const point of markers) {
     if (!point) continue
     const { x, y } = project(point)
+    selected?.markers?.push({ x, y, radius: radius + context.lineWidth / 2 })
     context.moveTo(x + radius, y)
     context.arc(x, y, radius, 0, 2 * Math.PI)
   }
   context.fill()
   context.stroke()
+  return selected
 }
 
 export function createSkeletonRenderer(
@@ -530,10 +618,11 @@ export function createSkeletonRenderer(
         context.rect(rect.x, rect.y, rect.width, rect.height)
         context.clip()
         if (visualization.skeleton) {
-          drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
+          const selectedLabels = drawStaticPosture(context, landmarks, project, visualization.skeleton, visualization.deviations,
             staticSkeletonVisible, allLandmarksVisible, referenceLinesVisible, deviationLinesVisible, bodyGuide,
-            visibilityThreshold, video, staticAngleLabels ? { width, height } : undefined, selection !== undefined)
-          drawStanding(context, drawings, project, rect, mirrored)
+            visibilityThreshold, video, staticAngleLabels ? { width, height } : undefined, selection !== undefined,
+            ctx => drawStanding(ctx, drawings, project, rect, mirrored, !!standingFrame && !('drawings' in standingFrame)))
+          if (selectedLabels) drawAngleLabels(context, [], undefined, [], [], rect.width, rect.height, selectedLabels)
           return
         }
 

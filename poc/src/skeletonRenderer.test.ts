@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPoseDetection } from '../../shared/pose/poseDetection'
 import { createSkeletonRenderer } from '../../shared/pose/skeletonRenderer'
 import { channelKey } from '../../shared/pose/standingVisualization'
+import { measureCobra } from '../../shared/pose/cobraMeasurements'
+import { measureBridge } from '../../shared/pose/bridgeMeasurements'
 import { standingDisplayCatalogue, measureStandingObservations, type StandingView } from '../../shared/standing/observations'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -82,11 +84,25 @@ function rays(start: number, end: number, length = 50) {
   return [endpoint(start), landmark(0.5, 0.5), endpoint(end)] as const
 }
 
+function recordStrokes(context: ReturnType<typeof setup>['context']) {
+  const strokes: { color: string; width: number; dash: number[]; lines: number[][] }[] = []
+  let lines: number[][] = []
+  let dash: number[] = []
+  context.setLineDash.mockImplementation(value => { dash = value })
+  context.beginPath.mockImplementation(() => { lines = [] })
+  context.lineTo.mockImplementation((x, y) => { lines.push([x, y]) })
+  context.stroke.mockImplementation(() => {
+    strokes.push({ color: context.strokeStyle, width: context.lineWidth, dash, lines })
+  })
+  return strokes
+}
+
 describe('Selected Standing angles', () => {
   function scene(view: StandingView = 'left-lateral') {
     const env = setup()
     const renderer = env.create({ staticAngleLabels: true, bodyGuide: true })
-    renderer.setVisualization('standing', view === 'anterior' ? 'front' : 'left_side')
+    const views = { anterior: 'front', posterior: 'rear', 'left-lateral': 'left_side', 'right-lateral': 'right_side' } as const
+    renderer.setVisualization('standing', views[view])
     renderer.setReferenceLinesVisible(true)
     renderer.setDeviationLinesVisible(true)
     renderer.setStandingSelection([])
@@ -112,6 +128,185 @@ describe('Selected Standing angles', () => {
     const arcs = () => env.context.arc.mock.calls.filter(call => call.length === 6)
     return { ...env, renderer, p, select, render, arcs, expire: () => { valid = false } }
   }
+
+  function closeScene(view: StandingView) {
+    const s = scene(view)
+    Object.assign(s.size, { width: 240, height: 144 })
+    Object.assign(s.video, { videoWidth: 400, videoHeight: 240 })
+    s.p.forEach(point => { point.visibility = 0 })
+    for (const [index, x, y] of [
+      [7, .469, .1], [8, .531, .1], [11, .405, .22], [12, .595, .222],
+      [15, .315, .416], [16, .745, .416], [23, .437, .5], [24, .563, .5],
+      [25, .427, .717], [26, .573, .727], [27, .423, .922], [28, .577, .922],
+      [31, .368, .945], [32, .632, .945],
+    ]) s.p[index] = landmark(x, y)
+    return { ...s, keys: standingDisplayCatalogue(view).map(channelKey) }
+  }
+
+  it.each([false, true])('keeps Select All labels clear of ear and wrist markers (all landmarks=%s)', all => {
+    const { renderer, render, context, keys } = closeScene('anterior')
+    renderer.setAllLandmarksVisible(all)
+    renderer.setStandingSelection(keys)
+    render()
+    expect(context.fillText.mock.calls.map(([text]) => text)).toContain('Ear 0.0°')
+    const markers = context.arc.mock.calls.filter(call => call.length === 5)
+    expect(markers.length).toBeGreaterThan(0)
+    for (const [x, y, w, h] of context.fillRect.mock.calls) {
+      for (const [cx, cy, radius] of markers) {
+        const distance = Math.hypot(Math.max(x - cx, 0, cx - x - w), Math.max(y - cy, 0, cy - y - h))
+        expect.soft(distance).toBeGreaterThan(radius + .75)
+      }
+    }
+    expect(context.fillText.mock.invocationCallOrder[0]).toBeGreaterThan(context.stroke.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it.each(['anterior', 'posterior', 'left-lateral', 'right-lateral'] as const)(
+    'keeps close %s labels inside the video and separate through selection changes', view => {
+      const { renderer, keys, browser, context, render, size } = closeScene(view)
+      size.width = 280 // 20 CSS pixels of letterbox at each side
+      browser.devicePixelRatio = 2
+      renderer.setMirrored(true)
+      render()
+      const individual = keys.map(key => {
+        vi.clearAllMocks()
+        renderer.setStandingSelection([key])
+        expect(context.fillText).toHaveBeenCalledTimes(1)
+        return context.fillText.mock.calls[0][0]
+      })
+      vi.clearAllMocks()
+      renderer.setStandingSelection(keys)
+      expect(context.fillText.mock.calls.map(([text]) => text)).toEqual(individual)
+      const boxes = context.fillRect.mock.calls
+      expect(boxes).toHaveLength(keys.length)
+      for (const [i, [x, y, w, h]] of boxes.entries()) {
+        expect(x).toBeGreaterThanOrEqual(20)
+        expect(y).toBeGreaterThanOrEqual(0)
+        expect(x + w).toBeLessThanOrEqual(260)
+        expect(y + h).toBeLessThanOrEqual(144)
+        for (const [a, b, width, height] of boxes.slice(0, i)) {
+          expect(x + w <= a || a + width <= x || y + h <= b || b + height <= y).toBe(true)
+        }
+      }
+      vi.clearAllMocks()
+      renderer.setStandingSelection([])
+      expect(context.clearRect).toHaveBeenCalled()
+      expect(context.fillText).not.toHaveBeenCalled()
+      expect(context.fillRect).not.toHaveBeenCalled()
+    })
+
+  it.each([7.99, 8.01])('preserves angle geometry across the compact radius transition at %f', radius => {
+    const { p, select, render, context, arcs } = scene()
+    p[27] = landmark(.5, .5)
+    p[25] = landmark(.5 + radius / (.38 * 240), .5)
+    select('ankle-knee')
+    const strokes = recordStrokes(context)
+    render()
+    expect(arcs()).toHaveLength(1)
+    const [x, y, actual, start, end] = arcs()[0]
+    expect([x, y]).toEqual([160, 90])
+    expect(actual).toBeCloseTo(radius, 7)
+    expect(start).toBeCloseTo(-Math.PI / 2)
+    expect(end).toBeCloseTo(0)
+    const red = strokes.find(s => s.color === '#EF4444')!
+    expect(red.lines[0][0]).toBeCloseTo(160 + radius / .38)
+    expect(strokes.some(s => s.color === '#39e2ed')).toBe(radius >= 8)
+  })
+
+  it.each([0, .001, .15])('keeps shoulder reference and segment centered at delta y=%f', delta => {
+    const { p, context, render, select, arcs, renderer, browser, size, resize } = scene('anterior')
+    p[12] = landmark(.75, .25 + delta)
+    select('shoulder')
+    const strokes = recordStrokes(context)
+    render()
+    const green = strokes.findIndex(s => s.color === '#22C55E')
+    const guideLength = Math.hypot(120, delta * 180) + 24
+    expect(strokes[green - 2].color).toBe('#A855F7')
+    expect(strokes.slice(green - 1, green + 3)).toEqual([
+      { color: '#111827', width: 10, dash: [9, 6], lines: [[expect.closeTo(100 + guideLength, 7), 45]] },
+      { color: '#22C55E', width: 8, dash: [9, 6], lines: [[expect.closeTo(100 + guideLength, 7), 45]] },
+      { color: '#111827', width: 5, dash: [], lines: [[220, 180 * (.25 + delta)]] },
+      { color: '#EF4444', width: 3, dash: [], lines: [[220, 180 * (.25 + delta)]] },
+    ])
+    expect(strokes.at(-1)?.color).toBe('#FFFFFF')
+    expect(arcs()).toHaveLength(delta ? 1 : 0)
+    renderer.setMirrored(true)
+    size.width = 400
+    browser.devicePixelRatio = 2
+    strokes.length = 0
+    resize()
+    expect(context.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, 0, 0)
+    expect(strokes.find(s => s.color === '#22C55E')?.lines)
+      .toEqual([[expect.closeTo(260 - guideLength, 7), expect.closeTo(45, 7)]])
+    expect(strokes.find(s => s.color === '#EF4444')?.lines).toEqual([[140, 180 * (.25 + delta)]])
+  })
+
+  it('keeps a short shin and its arc in one red stroke and removes both on landmark loss', () => {
+    const { p, select, render, context, arcs } = scene('right-lateral')
+    p[26] = landmark(.6, .7)
+    p[28] = landmark(.61, .78)
+    select('ankle-knee')
+    const strokes = recordStrokes(context)
+    render()
+    expect(arcs()).toHaveLength(1)
+    expect(strokes.slice(-3).map(s => s.color)).toEqual(['#111827', '#EF4444', '#FFFFFF'])
+    const red = strokes.findIndex(s => s.color === '#EF4444')
+    const arc = context.arc.mock.calls.findIndex(call => call.length === 6)
+    expect(context.arc.mock.invocationCallOrder[arc]).toBeLessThan(context.stroke.mock.invocationCallOrder[red])
+    strokes.length = 0
+    p[26].visibility = 0
+    vi.clearAllMocks()
+    render()
+    expect(arcs()).toHaveLength(0)
+    expect(strokes.some(s => s.color === '#22C55E' || s.color === '#EF4444')).toBe(false)
+  })
+
+  it.each(['anterior', 'posterior', 'left-lateral', 'right-lateral'] as const)(
+    'renders every %s channel alone, together and clears stale strokes', view => {
+      const { renderer, render, p, context, expire, resize } = scene(view)
+      p.forEach((_, i) => { p[i] = landmark((i % 2 ? .2 : .65) + i * .002, .02 + i * .028) })
+      const keys = standingDisplayCatalogue(view).map(channelKey)
+      expect(keys).toHaveLength(view.endsWith('lateral') ? 5 : 8)
+      const strokes = recordStrokes(context)
+      const colors = () => strokes.map(s => s.color).filter(c => c === '#22C55E' || c === '#EF4444')
+      render()
+      expect(colors()).toEqual([])
+      for (const key of keys) {
+        strokes.length = 0
+        renderer.setStandingSelection([key])
+        expect(colors()).toEqual(['#22C55E', '#EF4444'])
+      }
+      strokes.length = 0
+      renderer.setStandingSelection(keys)
+      expect(colors()).toEqual([...keys.map(() => '#22C55E'), ...keys.map(() => '#EF4444')])
+      strokes.length = 0
+      renderer.setStandingSelection([])
+      expect(colors()).toEqual([])
+      renderer.setStandingSelection(keys)
+      expire()
+      strokes.length = 0
+      resize()
+      expect(colors()).toEqual([])
+    })
+
+  it.each([['Cobra', measureCobra], ['Bridge', measureBridge]] as const)(
+    'preserves %s drawing styles and unextended included rays', (_, measure) => {
+      const { create, context } = setup()
+      const renderer = create()
+      const size = { width: 640, height: 480 }
+      const p = Array.from({ length: 33 }, (_, i) => landmark(.2 + .01 * i, .02 + .0008 * i * i))
+      const { drawings } = measure(size, p, 'left')
+      const drawing = drawings.find(d => d.reference === 'included')!
+      renderer.setStandingSelection([drawing.key])
+      const strokes = recordStrokes(context)
+      renderer.render(p, undefined, undefined, { size, drawings, isCurrent: () => true })
+      const [reference, segment] = strokes.slice(-2)
+      expect(reference).toMatchObject({ color: '#ced5df', width: 1.5, dash: [5, 4] })
+      expect(segment).toMatchObject({ color: '#39e2ed', width: 2, dash: [] })
+      expect(reference.lines[0][0]).toBeCloseTo(40 + drawing.proximal!.x * 240)
+      expect(reference.lines[0][1]).toBeCloseTo(drawing.proximal!.y * 180)
+      expect(segment.lines[0]).toEqual([40 + drawing.end.x * 240, drawing.end.y * 180])
+      expect(strokes.some(s => ['#22C55E', '#EF4444', '#111827'].includes(s.color))).toBe(false)
+    })
 
   it('keeps the accepted skeleton, rays and values detached until the next frame', () => {
     const control = scene('anterior')
@@ -183,6 +378,8 @@ describe('Selected Standing angles', () => {
       expect(ex).toBeCloseTo(projectX(bx), 7)
       expect(ey).toBeCloseTo(by*180, 7)
       const length = Math.hypot(rx-x, ry-y)
+      expect(length).toBeCloseTo(index === 27 ? Math.hypot(projectX(.5) - x, .15 * 180 - y)
+        : Math.hypot(ex - x, ey - y) + 24, 7)
       expect((rx-x)/length).toBeCloseTo(index === 11 ? (bx < ax ? -1 : 1)*(mirrored ? -1 : 1) : 0, 7)
       expect((ry-y)/length).toBeCloseTo(index === 11 ? 0 : index === 25 ? 1 : -1, 7)
       expect(context.fillText.mock.calls[0][0]).toBe(label)
@@ -218,7 +415,7 @@ describe('Selected Standing angles', () => {
     select('shoulder', 'hip')
     expect(arcs()).toHaveLength(1)
     expect(context.fillText.mock.calls.map(c => c[0])).toEqual(['Shoulders 20.6°', 'Hips 0.0°'])
-    expect(context.setLineDash).toHaveBeenCalledWith([5, 4])
+    expect(context.setLineDash).toHaveBeenCalledWith([9, 6])
     expect(context.lineTo).toHaveBeenCalledWith(220, 90)
     expect(arcs()[0][3]).toBe(0)
     expect(arcs()[0][4]).toBeCloseTo(Math.atan2(45, 120))
