@@ -6,7 +6,7 @@ import { assessmentNames, staticPosture } from '../self-assessment/selfAssessmen
 import { measurements, standing } from './assessmentConfig'
 import { availableNumber } from './assessmentComparison'
 import type { AssessmentExecution } from './executionState'
-import { cervicalAvailability, isCervical, executionView, savedCobraReadings, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, executionView, savedBridgeReadings, savedCobraReadings, unavailableReasons } from './executionState'
 
 export default function AssessmentExecutionResults({ execution, onSaved, reload }: {
   execution: AssessmentExecution
@@ -68,7 +68,8 @@ export default function AssessmentExecutionResults({ execution, onSaved, reload 
           <div><dt>Availability</dt><dd>{unavailableReasons[result.unavailable_reason]}</dd></div>
           {isCervical(result.assessment_id)
             ? <div><dt>Cervical ROM</dt><dd>{cervicalAvailability}</dd></div>
-            : <div><dt>Image-plane preview angles</dt><dd>{savedAngles(result)}</dd></div>}
+            : <div><dt>{result.assessment_id === 'bridge' ? 'Unvalidated 2D measurements' : 'Image-plane preview angles'}</dt>
+              <dd>{savedAngles(result)}</dd></div>}
           {!editable && <div><dt>Physiotherapist observation</dt><dd>{result.observation || 'Not recorded'}</dd></div>}
         </dl>
         <StandingSavedMeasurements result={result} />
@@ -100,6 +101,11 @@ export default function AssessmentExecutionResults({ execution, onSaved, reload 
 }
 
 function savedAngles(result: AssessmentExecution['results'][number]) {
+  if (result.assessment_id === 'bridge') {
+    return <ul className="execution-measurements">{savedBridgeReadings(result.bridge_measurements).map(row =>
+      <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>
+    )}</ul>
+  }
   if (result.assessment_id === 'cobra') {
     return <ul className="execution-measurements">{savedCobraReadings(result.cobra_measurements).map(row =>
       <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>

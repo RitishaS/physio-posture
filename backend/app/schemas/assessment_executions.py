@@ -28,6 +28,22 @@ class CobraMeasurements(Payload):
     medians: CobraMedians
 
 
+BridgeInclination = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=-90, le=90)]
+BridgeBend = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=180)]
+
+
+class BridgeMedians(Payload):
+    trunk: BridgeInclination | None
+    trunk_thigh: BridgeBend | None
+    knee: BridgeBend | None
+    shank: BridgeInclination | None
+
+
+class BridgeMeasurements(Payload):
+    side: Literal["left", "right"]
+    medians: BridgeMedians
+
+
 def supported_preview_angles(assessment_id: str) -> tuple[AngleName, ...]:
     if assessment_id in ("posture-left", "posture-right"):
         return ("trunk",)
@@ -60,6 +76,7 @@ class AssessmentStepResult(AssessmentStep):
 
     standing_measurements: StandingMeasurements | None = None
     cobra_measurements: CobraMeasurements | None = None
+    bridge_measurements: BridgeMeasurements | None = None
 
     @model_serializer(mode="wrap")
     def preserve_legacy_shape(self, handler):
@@ -68,10 +85,16 @@ class AssessmentStepResult(AssessmentStep):
             data.pop("standing_measurements", None)
         if self.cobra_measurements is None:
             data.pop("cobra_measurements", None)
+        if self.bridge_measurements is None:
+            data.pop("bridge_measurements", None)
         return data
 
     @model_validator(mode="after")
     def check_result_status(self):
+        if self.bridge_measurements and (
+            self.assessment_id != "bridge" or self.status != "completed" or not self.detected_samples
+        ):
+            raise ValueError("Bridge measurements require a completed Bridge hold with detection samples.")
         if self.cobra_measurements and (
             self.assessment_id != "cobra" or self.status != "completed" or not self.detected_samples
         ):

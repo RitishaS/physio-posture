@@ -7,13 +7,15 @@ function render(reference?: ApprovedReference, poseName = 'Cobra Pose') {
   return renderToStaticMarkup(<ReferenceMedia poseName={poseName} reference={reference} />)
 }
 
-it('shows the local Cobra video with controls and keeps the Bridge placeholder', () => {
+it('shows the local Cobra and Bridge videos with controls', () => {
   const cobra = assessments.get('cobra')!
   const bridge = assessments.get('bridge')!
   const html = render(cobra.approvedReference, cobra.name)
   expect(html).toContain('aria-label="Cobra Pose reference video"')
   expect(html).toMatch(/<video src="\/[^"]*cobra\.mp4" controls=""/)
-  expect(render(bridge.approvedReference, bridge.name)).toContain('Reference media unavailable')
+  const bridgeHtml = render(bridge.approvedReference, bridge.name)
+  expect(bridgeHtml).toContain('aria-label="Bridge Pose reference video"')
+  expect(bridgeHtml).toMatch(/<video src="\/[^"]*bridge\.mp4" controls=""/)
 })
 
 it('renders a placeholder when no reference media has been provided', () => {

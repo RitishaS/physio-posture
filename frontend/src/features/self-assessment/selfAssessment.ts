@@ -1,5 +1,6 @@
 import catalog from '../../../../backend/app/schemas/static_posture_catalog.json'
 import cobraVideo from '../../../../shared/pose/references/cobra.mp4'
+import bridgeVideo from '../../../../shared/pose/references/bridge.mp4'
 
 interface Option { id: string; name: string }
 export interface ApprovedReference {
@@ -21,7 +22,12 @@ export const staticPosture: {
 } = catalog
 
 export const assessments = new Map(staticPosture.groups.flatMap(group => group.assessments)
-  .map(assessment => [assessment.id, assessment.id === 'cobra'
+  .map(assessment => [assessment.id, assessment.id === 'bridge'
+    ? { ...assessment, approvedReference: {
+      ...assessment.approvedReference, video: bridgeVideo,
+      instructions: 'Confirm the raised Bridge position before the timed hold begins. Keep the near shoulder, hip, knee and foot visible.',
+    } }
+    : assessment.id === 'cobra'
     ? { ...assessment, approvedReference: { ...assessment.approvedReference, video: cobraVideo } }
     : assessment] as const))
 export const assessmentNames = new Map([...assessments].map(([id, { name }]) => [id, name]))

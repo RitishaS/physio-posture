@@ -5,6 +5,9 @@ import { createStandingLive, liveSettings, standingView } from './standingLive'
 import StandingMeasurementPanel from './StandingMeasurementPanel'
 import CobraMeasurementPanel, { CobraCameraSide } from './CobraMeasurementPanel'
 import { createCobraLive } from './cobraLive'
+import BridgeMeasurementPanel, { BridgeCameraSide } from './BridgeMeasurementPanel'
+import { createBridgeLive } from './bridgeLive'
+import { bridgeChannels, type BridgeSide } from '../../../../shared/pose/bridgeMeasurements'
 import { standingSelection } from './standingSelection'
 import { Link, useNavigate } from 'react-router'
 import { assessments, staticPosture, type AssessmentStep, type SelfAssessmentConfig } from '../self-assessment/selfAssessment'
@@ -17,7 +20,7 @@ import CameraPreview from './CameraPreview'
 import ReferenceMedia from './ReferenceMedia'
 import type { CameraState } from './cameraCapture'
 import type { PosePreviewStatus } from './livePosePreview'
-import { cervicalAvailability, isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, savedCobraReadings, unavailableReasons } from './executionState'
+import { cervicalAvailability, isCervical, elapsedAt, executionProgress, executionView, initialExecutionResults, readPreviewAngles, savedBridgeReadings, savedCobraReadings, unavailableReasons } from './executionState'
 import type {
   AssessmentExecution as AssessmentExecutionRecord, AssessmentStepResult, ExecutionStatus, PreviewAngles, PreviousPoseResult,
 } from './executionState'
@@ -78,6 +81,9 @@ export default function AssessmentExecution({
   const [cobraLive] = useState(() => createCobraLive())
   const [cobraSide, setCobraSide] = useState<CobraSide>()
   const [cobraAngles, setCobraAngles] = useState<readonly string[]>([])
+  const [bridgeLive] = useState(() => createBridgeLive())
+  const [bridgeSide, setBridgeSide] = useState<BridgeSide>()
+  const [bridgeAngles, setBridgeAngles] = useState<readonly string[]>([])
   const [showLandmarks, setShowLandmarks] = useState<boolean>()
   const completionStarted = useRef(false)
   const [completionSaveFailed, setCompletionSaveFailed] = useState(false)
@@ -94,6 +100,7 @@ export default function AssessmentExecution({
   const view = assessmentId ? executionView(assessmentId) : undefined
   const cervical = isCervical(assessmentId ?? '')
   const cobra = assessmentId === 'cobra'
+  const bridge = assessmentId === 'bridge'
   liveView.current = view
   const previousResult = previous?.id === assessmentId ? previous?.value : undefined
   const progress = executionProgress(results)
@@ -104,6 +111,7 @@ export default function AssessmentExecution({
     (phase === 'positioning' || phase === 'countdown' || (phase === 'performing' && !paused))
   const activeView = measuring ? measurementView : undefined
   const activeCobraSide = measuring && cobra && capture ? cobraSide : undefined
+  const activeBridgeSide = measuring && bridge && capture ? bridgeSide : undefined
 
   // Even adjacent steps with the same view and every new hold need fresh samples.
   useLayoutEffect(() => {
@@ -145,10 +153,33 @@ export default function AssessmentExecution({
     setCobraSide(side)
     setCobraAngles(cobraChannels(side).map(({ key }) => channelKey(key)))
   }
-  const landmarksVisible = showLandmarks ?? cobra
+  useLayoutEffect(() => {
+    if (!bridge || finished) return
+    return bridgeLive.resetHold
+  }, [bridgeLive, bridge, finished, execution?.id, capture?.id, index, currentStep?.sequence,
+    currentResult?.attempts, bridgeSide])
+  useLayoutEffect(() => {
+    if (!activeBridgeSide) return
+    bridgeLive.select(activeBridgeSide)
+    const timer = window.setInterval(bridgeLive.refresh, liveSettings.refreshMs)
+    return () => {
+      window.clearInterval(timer)
+      bridgeLive.select()
+    }
+  }, [bridgeLive, activeBridgeSide, index, currentResult?.attempts, camera, capture?.id, execution?.id])
+  useLayoutEffect(() => {
+    setBridgeSide(undefined)
+    setBridgeAngles([])
+  }, [index])
+
+  function chooseBridgeSide(side: BridgeSide) {
+    setBridgeSide(side)
+    setBridgeAngles(bridgeChannels(side).map(({ key }) => channelKey(key)))
+  }
+  const landmarksVisible = showLandmarks ?? (cobra || bridge)
   const previewPreferences = useMemo(() => ({ ...initialState.preferences, landmarks: landmarksVisible }),
     [landmarksVisible])
-  const ready = cameraLive && personDetected && foreground && !accessLost && !ending
+  const ready = cameraLive && personDetected && foreground && !accessLost && !ending && (!bridge || !!bridgeSide)
   const reviewing = phase === 'review'
 
   const closeCapture = useCallback(() => {
@@ -182,11 +213,12 @@ export default function AssessmentExecution({
     const visibility = () => {
       live.invalidate()
       cobraLive.invalidate()
+      bridgeLive.invalidate()
       setForeground(!document.hidden)
     }
     document.addEventListener('visibilitychange', visibility)
     return () => document.removeEventListener('visibilitychange', visibility)
-  }, [live, cobraLive])
+  }, [live, cobraLive, bridgeLive])
 
   useEffect(() => {
     if (!assessmentId || reviewing) return
@@ -268,10 +300,12 @@ export default function AssessmentExecution({
     const next = [...resultsRef.current]
     const snapshot = experiment && measurementView && !frozenStep.current ? live.freeze() : undefined
     const cobraSnapshot = cobra && !frozenStep.current ? cobraLive.freeze() : undefined
+    const bridgeSnapshot = bridge && !frozenStep.current ? bridgeLive.freeze() : undefined
     frozenStep.current ??= {
       ...next[index],
       ...(snapshot ? { standing_measurements: snapshot } : {}),
       ...(cobraSnapshot && detectedSamples.current ? { cobra_measurements: cobraSnapshot } : {}),
+      ...(bridgeSnapshot && detectedSamples.current ? { bridge_measurements: bridgeSnapshot } : {}),
       status: 'completed',
       elapsed_seconds: Math.min(currentStep.duration_seconds, Math.floor(elapsedSeconds)),
       detected_samples: detectedSamples.current,
@@ -302,7 +336,7 @@ export default function AssessmentExecution({
       writing.current = false
       setBusy(false)
     }
-  }, [currentStep, index, save, experiment, measurementView, live, cobra, cobraLive])
+  }, [currentStep, index, save, experiment, measurementView, live, cobra, cobraLive, bridge, bridgeLive])
 
   const finishStepRef = useRef(finishStep)
   finishStepRef.current = finishStep
@@ -341,6 +375,7 @@ export default function AssessmentExecution({
     const active = activeSince.current
     if (active && currentStep) {
       if (cobra) cobraLive.freeze()
+      if (bridge) bridgeLive.freeze()
       elapsedRef.current = elapsedAt(active.before, active.startedAt, performance.now(), currentStep.duration_seconds)
       activeSince.current = null
       setElapsed(elapsedRef.current)
@@ -352,7 +387,7 @@ export default function AssessmentExecution({
     if (phase !== 'performing' || paused || !currentStep) return
     if (!ready) {
       // A post-deadline loss may reach React before the delayed completion timer.
-      if (cobra && elapsedRef.current >= currentStep.duration_seconds) {
+      if ((cobra || bridge) && elapsedRef.current >= currentStep.duration_seconds) {
         void finishStepRef.current(currentStep.duration_seconds)
         return
       }
@@ -362,6 +397,7 @@ export default function AssessmentExecution({
       }
       live.cancelHold()
       if (cobra) cobraLive.freeze()
+      if (bridge) bridgeLive.freeze()
       interrupted.current = true
       lastAngles.current = {}
       setPaused(true)
@@ -372,6 +408,7 @@ export default function AssessmentExecution({
     const active = { startedAt, before: elapsedRef.current, deadline }
     activeSince.current = active
     if (cobra) cobraLive.startHold(deadline)
+    if (bridge) bridgeLive.startHold(deadline)
     if (experiment && measurementView && executionRef.current) {
       live.startHold(active.startedAt, deadline, executionRef.current.id, currentStep.sequence, resultsRef.current[index].attempts, accountFrame)
     }
@@ -395,7 +432,7 @@ export default function AssessmentExecution({
       }
     }
   }, [currentStep, paused, phase, ready, experiment, live, measurementView, index, accountFrame,
-    cobra, cobraLive, cobraSide])
+    cobra, cobraLive, cobraSide, bridge, bridgeLive, bridgeSide])
 
   useEffect(() => {
     if (phase !== 'step-summary' || busy) return
@@ -568,6 +605,7 @@ export default function AssessmentExecution({
       unavailable_reason: 'not-assessed',
       standing_measurements: undefined,
       cobra_measurements: undefined,
+      ...(next[position].assessment_id === 'bridge' ? { bridge_measurements: undefined } : {}),
       attempts: next[position].attempts + 1,
     }
     setBusy(true)
@@ -663,25 +701,30 @@ export default function AssessmentExecution({
             value={progress.completed + progress.skipped} max={steps.length} />
           {cobra && !accessLost && !ending && <CobraCameraSide side={cobraSide}
             onChange={chooseCobraSide} disabled={finished || busy} />}
-          {!accessLost && !ending ? <CameraPreview mode={cobra ? 'cobra' : cervical ? 'landmarks' : view ? 'standing' : 'general'}
-            view={(cobra ? cobraSide : view) ?? 'front'}
+          {bridge && !accessLost && !ending && <BridgeCameraSide side={bridgeSide}
+            onChange={chooseBridgeSide} disabled={phase !== 'positioning' || busy} />}
+          {!accessLost && !ending ? <CameraPreview mode={bridge ? 'bridge' : cobra ? 'cobra' : cervical ? 'landmarks' : view ? 'standing' : 'general'}
+            view={(bridge ? bridgeSide : cobra ? cobraSide : view) ?? 'front'}
             preferences={previewPreferences} enabled lockModel={phase !== 'positioning'}
             authorizeStart={authorizeCamera} onCameraState={handleCameraState} onPoseStatus={setPoseStatus}
-            standingLive={live} cobraLive={cobraLive} onFrame={handleFrame} staticAngleLabels
-            selectedAngles={cobra ? cobraAngles : selectedAngles}
-            viewLabel={view || (cobra && cobraSide) ? undefined : cobra ? 'Lateral camera view' : 'Live posture preview'}
+            standingLive={live} cobraLive={cobraLive} bridgeLive={bridgeLive} onFrame={handleFrame} staticAngleLabels
+            selectedAngles={bridge ? bridgeAngles : cobra ? cobraAngles : selectedAngles}
+            viewLabel={bridge ? (bridgeSide ? undefined : 'Lateral camera view')
+              : view || (cobra && cobraSide) ? undefined : cobra ? 'Lateral camera view' : 'Live posture preview'}
             help="Video and raw landmarks stay in this browser." /> :
             <div className="camera-surface"><h2>Camera stopped</h2></div>}
 
           {cameraLive && !accessLost && !ending && <div className="execution-live-readout">
             <div className="execution-progress-heading">
-              <h3>{cobra ? 'Live Cobra measurements' : measurementView ? 'Live Standing measurements' : 'Live preview measurements'}</h3>
+              <h3>{bridge ? 'Live Bridge measurements' : cobra ? 'Live Cobra measurements' : measurementView ? 'Live Standing measurements' : 'Live preview measurements'}</h3>
               <label className="execution-landmarks">
                 <input type="checkbox" checked={landmarksVisible} onChange={event => setShowLandmarks(event.target.checked)} />
                 Show landmarks
               </label>
             </div>
-            {cobra ? <CobraMeasurementPanel live={cobraLive} side={cobraSide}
+            {bridge ? <BridgeMeasurementPanel live={bridgeLive} side={bridgeSide}
+              selected={bridgeAngles} onSelect={setBridgeAngles} disabled={finished || busy} />
+              : cobra ? <CobraMeasurementPanel live={cobraLive} side={cobraSide}
               selected={cobraAngles} onSelect={setCobraAngles} disabled={finished || busy} />
               : measurementView ? <StandingMeasurementPanel live={live} view={measurementView}
               selected={selectedAngles} dispatch={dispatchAngles} disabled={finished || busy} />
@@ -692,6 +735,7 @@ export default function AssessmentExecution({
             <p className="execution-position-status" role="status">
               {ending || accessLost ? 'Camera stopped.' : !cameraLive ?
                 'Start the camera and position the patient in view.' :
+                bridge && !bridgeSide ? 'Select the camera-facing side to start the Bridge assessment.' :
                 ready ? 'Person detected. Check the patient’s position before starting the timed hold.' :
                   'Patient visibility is poor. Check framing, lighting, and camera position.'}
             </p>
@@ -784,7 +828,7 @@ export default function AssessmentExecution({
           <p>{new Date(previousResult.recorded_at).toLocaleDateString()} · {previousResult.result.elapsed_seconds} sec</p>
           <p>Detection unverified · {unavailableReasons[previousResult.result.unavailable_reason]}</p>
           <PreviewMeasurements assessmentId={currentStep.assessment_id} angles={previousResult.result.preview_angles}
-            cobraMeasurements={previousResult.result.cobra_measurements} />
+            cobraMeasurements={previousResult.result.cobra_measurements} bridgeMeasurements={previousResult.result.bridge_measurements} />
           <StandingSavedMeasurements result={previousResult.result} />
         </section>}
       </aside>
@@ -805,9 +849,9 @@ export default function AssessmentExecution({
               <div><dt>Detection quality</dt><dd>{result.quality_status}; {result.detected_samples} detected samples,
                 {` ${result.missing_samples} missing; ${result.landmark_count} `}maximum landmarks</dd></div>
               <div><dt>Elapsed</dt><dd>{result.elapsed_seconds} sec of {step.duration_seconds} sec</dd></div>
-              <div><dt>Preview measurements</dt><dd>
+              <div><dt>{step.assessment_id === 'bridge' ? 'Unvalidated 2D measurements' : 'Preview measurements'}</dt><dd>
                 <PreviewMeasurements assessmentId={step.assessment_id} angles={result.preview_angles}
-                  cobraMeasurements={result.cobra_measurements} />
+                  cobraMeasurements={result.cobra_measurements} bridgeMeasurements={result.bridge_measurements} />
               </dd></div>
               <div><dt>Clinical posture classification</dt><dd>Unavailable</dd></div>
             </dl>
@@ -846,12 +890,18 @@ function assessmentName(step: AssessmentStep) {
   return assessments.get(step.assessment_id)?.name ?? step.assessment_id
 }
 
-function PreviewMeasurements({ assessmentId, angles = {}, cobraMeasurements }: {
+function PreviewMeasurements({ assessmentId, angles = {}, cobraMeasurements, bridgeMeasurements }: {
   assessmentId: string; angles?: PreviewAngles
   cobraMeasurements?: AssessmentStepResult["cobra_measurements"]
+  bridgeMeasurements?: AssessmentStepResult["bridge_measurements"]
 }) {
   const view = executionView(assessmentId)
   if (isCervical(assessmentId)) return <span>Cervical ROM: {cervicalAvailability}</span>
+  if (assessmentId === 'bridge') {
+    return <ul className="execution-measurements">{savedBridgeReadings(bridgeMeasurements).map(row =>
+      <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>
+    )}</ul>
+  }
   if (assessmentId === 'cobra') {
     return <ul className="execution-measurements">{savedCobraReadings(cobraMeasurements).map(row =>
       <li key={row.label}>{row.label} · {row.value}{row.details && ' · ' + row.details}</li>

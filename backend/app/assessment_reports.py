@@ -109,6 +109,18 @@ def execution_results(assessment: AssessmentExecutionDetails) -> ReportSection:
                 angle = result.preview_angles.get(name)
                 fields.append(field(f"{ANGLE_LABELS[name]} (image-plane preview)",
                                     f"{angle:g}° (unverified)" if angle is not None else UNAVAILABLE))
+        elif result.assessment_id == "bridge":
+            bridge = result.bridge_measurements
+            medians = bridge.medians.model_dump() if bridge else {}
+            for key, label in (
+                ("trunk", "Trunk inclination"), ("trunk_thigh", "Trunk–thigh alignment deviation"),
+                ("knee", "Knee flexion"), ("shank", "Tibial inclination"),
+            ):
+                value = medians.get(key)
+                reading = f"{decimal(value)}°" if value is not None else "Not Recorded"
+                if bridge:
+                    reading += f" · {bridge.side} side · Rolling median · Unvalidated 2D measurement"
+                fields.append(field(label, reading))
         elif result.assessment_id == "cobra":
             cobra = result.cobra_measurements
             medians = cobra.medians.model_dump() if cobra else {}

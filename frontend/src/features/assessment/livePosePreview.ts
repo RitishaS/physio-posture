@@ -9,13 +9,14 @@ import { traceStandingPose } from './standingTrace'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
 import type { StandingLive } from './standingLive'
 import type { CobraLive } from './cobraLive'
+import type { BridgeLive } from './bridgeLive'
 
 const models = createPoseLandmarkerSession()
 const poseViews = { front: 'front', back: 'rear', left: 'left_side', right: 'right_side' } satisfies Record<View, VisualizationView>
 
 export type PosePreviewOptions = {
   selectedAngles?: readonly string[]
-  mode: 'standing' | 'sitting' | 'general' | 'landmarks' | 'cobra'; view: View; preferences: AssessmentState['preferences']
+  mode: 'standing' | 'sitting' | 'general' | 'landmarks' | 'cobra' | 'bridge'; view: View; preferences: AssessmentState['preferences']
 }
 
 export type PosePreviewStatus = { message: string; diagnostics?: PoseDiagnostics }
@@ -23,7 +24,7 @@ export type PosePreviewFrame = (pose: DetectedPose | undefined, width: number, h
 
 export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElement, stream: MediaStream,
   model: PoseModel, onStatus: (status: PosePreviewStatus) => void, initialOptions: PosePreviewOptions,
-  onFrame?: PosePreviewFrame, staticAngleLabels = false, live?: StandingLive, cobraLive?: CobraLive) {
+  onFrame?: PosePreviewFrame, staticAngleLabels = false, live?: StandingLive, cobraLive?: CobraLive, bridgeLive?: BridgeLive) {
   const tracks = stream.getVideoTracks()
   const renderer = createSkeletonRenderer(canvas, video, {
     bodyGuide: initialOptions.mode === 'standing' || staticAngleLabels, staticAngleLabels,
@@ -34,7 +35,8 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   let currentMode = initialOptions.mode
   let currentView = initialOptions.view
   let currentPose: DetectedPose | undefined
-  const measurementLive = () => currentMode === 'cobra' ? cobraLive : currentMode === 'standing' ? live : undefined
+  const measurementLive = () => currentMode === 'bridge' ? bridgeLive
+    : currentMode === 'cobra' ? cobraLive : currentMode === 'standing' ? live : undefined
 
   function configure({ mode, view, preferences, selectedAngles }: PosePreviewOptions) {
     if (view !== currentView || mode !== currentMode) {
@@ -44,12 +46,12 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
       currentPose = undefined
     }
     const landmarksOnly = mode === 'landmarks'
-    renderer.setVisualization(landmarksOnly || mode === 'cobra' ? 'general' : mode, poseViews[view])
+    renderer.setVisualization(landmarksOnly || mode === 'cobra' || mode === 'bridge' ? 'general' : mode, poseViews[view])
     renderer.setStandingSelection(measurementLive() ? selectedAngles : undefined)
     renderer.setMirrored(preferences.mirror)
     renderer.setStaticSkeletonVisible(preferences.skeleton)
     renderer.setAllLandmarksVisible(preferences.landmarks)
-    renderer.setLandmarkMarkersVisible(landmarksOnly || mode === 'cobra' ? preferences.landmarks : true)
+    renderer.setLandmarkMarkersVisible(landmarksOnly || mode === 'cobra' || mode === 'bridge' ? preferences.landmarks : true)
     renderer.setReferenceLinesVisible(!landmarksOnly && preferences.reference)
     renderer.setDeviationLinesVisible(!landmarksOnly && preferences.deviation)
   }
@@ -57,7 +59,8 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
   configure(initialOptions)
   const unsubscribe = live?.onInvalidate(renderer.clearStandingFrame)
   const unsubscribeCobra = cobraLive?.onInvalidate(renderer.clearStandingFrame)
-  const invalidate = () => (currentMode === 'cobra' ? cobraLive : live)?.invalidate()
+  const unsubscribeBridge = bridgeLive?.onInvalidate(renderer.clearStandingFrame)
+  const invalidate = () => (currentMode === 'bridge' ? bridgeLive : currentMode === 'cobra' ? cobraLive : live)?.invalidate()
   video.addEventListener('resize', invalidate)
   video.addEventListener('stalled', invalidate)
   for (const track of tracks) {
@@ -119,6 +122,7 @@ export function startPosePreview(video: HTMLVideoElement, canvas: HTMLCanvasElem
       disposed = true
       unsubscribe?.()
       unsubscribeCobra?.()
+      unsubscribeBridge?.()
       video.removeEventListener('resize', invalidate)
       video.removeEventListener('stalled', invalidate)
       for (const track of tracks) {

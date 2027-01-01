@@ -43,6 +43,85 @@ def result(step, **changes):
     }
 
 
+def test_bridge_snapshot_and_pdf_preserve_side_signed_angles_and_missing_channels():
+    from app.assessment_reports import build_assessment_report
+    from app.report_pdf import render_report_pdf
+    from app.schemas.assessment_executions import AssessmentExecutionDetails
+
+    step = dict(PLAN[0], assessment_id="bridge")
+    snapshot = {"side": "right", "medians": {"trunk": -12.5, "trunk_thigh": 0, "knee": 85, "shank": None}}
+    completed = result(step, status="completed", elapsed_seconds=12, detected_samples=8,
+                       unavailable_reason="protocol-unapproved", bridge_measurements=snapshot)
+    now = datetime.now(UTC)
+    patient = Patient(id=uuid4(), full_name="Synthetic Patient", date_of_birth=date(2000, 1, 1))
+    execution = AssessmentExecutionDetails(
+        id=uuid4(), patient_id=patient.id, category="static-posture", config_revision=1, revision=2,
+        steps=[step], results=[completed], status="completed", created_at=now, updated_at=now,
+        finalized=False, reviewed_by=None,
+    )
+    restored = AssessmentExecutionDetails.model_validate_json(execution.model_dump_json())
+    assert restored.results[0].model_dump()["bridge_measurements"] == snapshot
+    assert "bridge_measurements" not in AssessmentStepResult.model_validate(result(step)).model_dump()
+    report = build_assessment_report(patient, restored, None)
+    group = next(section.groups[0] for section in report.sections if section.title == "Assessment results")
+    readings = group.fields[-4:]
+    assert [item.label for item in readings] == [
+        "Trunk inclination", "Trunk–thigh alignment deviation", "Knee flexion", "Tibial inclination",
+    ]
+    details = "right side · Rolling median · Unvalidated 2D measurement"
+    assert [item.value for item in readings] == [
+        f"{value} · {details}" for value in ("-12.5°", "0.0°", "85.0°", "Not Recorded")
+    ]
+    pages = PdfReader(BytesIO(render_report_pdf(report))).pages
+    content = " ".join(" ".join(page.extract_text() for page in pages).split())
+    assert "Bridge Pose" in content and "Ankle" not in content
+    assert content.count("right side · Rolling median · Unvalidated 2D measurement") == 4
+    assert all(item.value in content for item in readings)
+
+
+def test_bridge_snapshot_requires_completed_bridge_hold_and_four_finite_or_null_angles():
+    step = dict(PLAN[0], assessment_id="bridge")
+    medians = {"trunk": 30, "trunk_thigh": 5, "knee": 90, "shank": -10}
+    snapshot = {"side": "left", "medians": medians}
+    completed = result(step, status="completed", elapsed_seconds=12, detected_samples=8,
+                       unavailable_reason="protocol-unapproved", bridge_measurements=snapshot)
+    assert AssessmentStepResult.model_validate(completed).model_dump()["bridge_measurements"] == snapshot
+    for invalid in (
+        result(step, bridge_measurements=snapshot),
+        dict(completed, assessment_id="cobra"),
+        dict(completed, detected_samples=0),
+        dict(completed, bridge_measurements=dict(snapshot, side="front")),
+        dict(completed, bridge_measurements=dict(snapshot, medians={"trunk": 0})),
+        *(dict(completed, bridge_measurements=dict(snapshot, medians={**medians, key: value}))
+          for key, value in (("trunk", -91), ("trunk_thigh", -1), ("knee", 181), ("shank", float("nan")),
+                             ("ankle", 90), ("score", 1))),
+    ):
+        with pytest.raises(ValidationError):
+            AssessmentStepResult.model_validate(invalid)
+
+
+def test_bridge_review_preserves_the_saved_camera_side_and_measurements():
+    from fastapi import HTTPException
+
+    step = dict(PLAN[0], assessment_id="bridge")
+    snapshot = {"side": "left", "medians": {"trunk": 20, "trunk_thigh": 3, "knee": 92, "shank": -2}}
+    completed = result(step, status="completed", elapsed_seconds=12, detected_samples=8,
+                       unavailable_reason="protocol-unapproved", bridge_measurements=snapshot)
+    record = SimpleNamespace(steps=[step], results=[result(step)], status="in_progress")
+    update = AssessmentExecutionUpdate(revision=0, status="completed", results=[completed])
+    check_results(record, update)
+    record.results = update.model_dump()["results"]
+    record.status = "completed"
+    reviewed = dict(completed, observation="Observed during the hold.")
+    check_results(record, AssessmentExecutionUpdate(revision=1, status="completed", results=[reviewed]))
+    for changed in (dict(snapshot, side="right"), dict(snapshot, medians=dict(snapshot["medians"], knee=90))):
+        with pytest.raises(HTTPException) as error:
+            check_results(record, AssessmentExecutionUpdate(
+                revision=1, status="completed", results=[dict(reviewed, bridge_measurements=changed)],
+            ))
+        assert error.value.status_code == 422
+
+
 def test_cobra_snapshot_is_scoped_to_a_completed_hold_and_keeps_unavailable_channels():
     snapshot = {"side": "right", "medians": {
         "elbow": 0, "shoulder": 60, "hip": 140, "knee": 180, "ankle": None, "trunk": 30,

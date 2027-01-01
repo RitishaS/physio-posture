@@ -3,6 +3,7 @@ import { standing, type Measurement, type View } from './assessmentConfig'
 import { getPostureLandmarks, measurePostureDeviations } from '../../../../shared/pose/postureDeviation'
 import type { DetectedPose } from '../../../../shared/pose/poseDetection'
 import { cobraMeasurements } from '../../../../shared/pose/cobraMeasurements'
+import { bridgeMeasurements } from '../../../../shared/pose/bridgeMeasurements'
 import { decimal } from './standingMeasurementPresentation'
 
 export type ExecutionStatus = 'in_progress' | 'completed' | 'stopped'
@@ -22,6 +23,7 @@ export interface AssessmentStepResult extends AssessmentStep {
   observation: string
   standing_measurements?: import('./standingPersistence').StandingSnapshot
   cobra_measurements?: import('./cobraLive').CobraSnapshot
+  bridge_measurements?: import('./bridgeLive').BridgeSnapshot
   preview_angles: PreviewAngles
 }
 
@@ -38,6 +40,17 @@ export interface AssessmentExecution {
   updated_at: string
   finalized: boolean
   reviewed_by: string | null
+}
+
+export function savedBridgeReadings(saved: AssessmentStepResult['bridge_measurements']) {
+  return bridgeMeasurements.map(({ id, label }) => {
+    const median = saved?.medians[id]
+    return {
+      label,
+      value: median == null ? 'Not Recorded' : decimal(median) + '°',
+      details: saved ? `${saved.side} side · Rolling median · Unvalidated 2D measurement` : undefined,
+    }
+  })
 }
 
 export function savedCobraReadings(saved: AssessmentStepResult['cobra_measurements']) {
