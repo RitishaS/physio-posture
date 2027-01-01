@@ -11,11 +11,14 @@ from app.models.clinical import Patient
 from app.schemas.assessment_executions import AssessmentExecutionDetails, supported_preview_angles
 from app.schemas.assessments import StandingRevision
 from app.schemas.self_assessments import CATALOG
+from app.schemas.standing_measurements import channel_label
 
 Assessment = AssessmentExecutionDetails | StandingRevision
 FOCUS_NAMES = {item["id"]: item["name"] for item in CATALOG["flexibilityTypes"]}
 NO_IMAGE = "No posture image was saved for this assessment."
 NO_DIFFERENCE = "Unavailable"
+# Match the angular ambiguity guard in the saved Standing comparison.
+AMBIGUOUS_ANGULAR_SPAN = 180 - 4 * 2**-45
 
 
 class ComparisonAssessment(BaseModel):
@@ -48,6 +51,7 @@ class Reading:
     unit: str
     method: tuple[str, ...]
     value: Decimal | None
+    standing_median: bool = False
 
 
 def assessment_identity(assessment: Assessment) -> ComparisonAssessment:
@@ -72,12 +76,24 @@ def execution_readings(assessment: AssessmentExecutionDetails) -> dict[tuple, Re
         title = POSE_NAMES[result.assessment_id]
         if result.flexibility_type:
             title += f" ({FOCUS_NAMES[result.flexibility_type]})"
+        hold = ("full", assessment.category, *pose, occurrences[pose])
+        label = f"{title}, hold {occurrences[pose]}"
         for angle in supported_preview_angles(result.assessment_id):
             value = result.preview_angles.get(angle)
-            key = ("full", assessment.category, *pose, occurrences[pose], angle)
-            readings[key] = Reading(
-                f"{title}, hold {occurrences[pose]} - {ANGLE_LABELS[angle]} (unverified image-plane preview)",
+            readings[(*hold, angle)] = Reading(
+                f"{label} - {ANGLE_LABELS[angle]} (unverified image-plane preview)",
                 "°", ("image-plane preview",), Decimal(str(value)) if value is not None else None,
+            )
+        saved = result.standing_measurements
+        if saved is None or saved.execution_id != str(assessment.id):
+            continue
+        for row in saved.measurements:
+            key = (*hold, "standing", saved.view, row.observation_id, row.side)
+            method = (str(saved.schema_version), saved.definition_version, saved.capture_policy_version,
+                      saved.projection, saved.aggregation.method, row.method, row.proxy)
+            readings[key] = Reading(
+                f"{label} - {channel_label(saved.view, row)} (unvalidated Standing median, research only)",
+                "°", method, Decimal(str(row.value)) if row.value is not None else None, standing_median=True,
             )
     return readings
 
@@ -115,9 +131,10 @@ def format_value(value: Decimal, unit: str, *, signed: bool = False) -> str:
     return number + unit if unit == "°" else f"{number} {unit}"
 
 
-def display_reading(reading: Reading | None, side: str) -> str:
+def display_reading(reading: Reading | None, side: str, *, standing_median: bool = False) -> str:
     if reading is None:
-        return f"Not performed in {side} assessment"
+        missing = "Not recorded" if standing_median else "Not performed"
+        return f"{missing} in {side} assessment"
     if reading.value is None:
         return f"Unavailable in {side} assessment"
     return format_value(reading.value, reading.unit)
@@ -134,13 +151,17 @@ def compare_readings(previous: dict[tuple, Reading], current: dict[tuple, Readin
         comparable = False
         difference = NO_DIFFERENCE
         if before and after and previous_value is not None and current_value is not None:
-            if (before.unit, before.method) == (after.unit, after.method):
+            if (before.unit, before.method) != (after.unit, after.method):
+                difference = "Different measurement methods or units"
+            elif reading.standing_median and abs(float(current_value) - float(previous_value)) >= AMBIGUOUS_ANGULAR_SPAN:
+                difference = "Ambiguous angular difference"
+            else:
                 comparable = True
                 difference = format_value(current_value - previous_value, after.unit, signed=True)
-            else:
-                difference = "Different measurement methods or units"
         rows.append(ComparisonRow(
-            parameter=reading.label, previous=display_reading(before, "previous"), current=display_reading(after, "current"),
+            parameter=reading.label,
+            previous=display_reading(before, "previous", standing_median=reading.standing_median),
+            current=display_reading(after, "current", standing_median=reading.standing_median),
             difference=difference, comparable=comparable,
         ))
     return rows
